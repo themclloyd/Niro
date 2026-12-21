@@ -1,4 +1,4 @@
-# Tuckbeam
+# bolod
 
 An infinite whiteboard, written entirely in Rust as a standalone desktop app.
 
@@ -6,8 +6,8 @@ An infinite whiteboard, written entirely in Rust as a standalone desktop app.
 
 - **UI**: [eframe](https://github.com/emilk/egui) / egui 0.32 — native desktop window, immediate-mode GUI
 - **Canvas**: egui `Painter` — shapes, wrapped text, cubic-bezier connectors, pen strokes
-- **Document model**: `niro-core` crate — board/items/geometry/hit-testing/undo history, shared and serde-serializable
-- **Persistence**: boards saved as JSON in `%LOCALAPPDATA%\Niro\boards\`
+- **Document model**: `bolod-core` crate — board/items/geometry/hit-testing/undo history, shared and serde-serializable
+- **Persistence**: boards saved as JSON in `%LOCALAPPDATA%\bolod\boards\`
 
 ## Layout
 
@@ -20,7 +20,7 @@ crates/
 ## Run
 
 ```sh
-cargo run --release -p niro-app     # or: cargo run -p niro-app for dev build
+cargo run --release -p bolod-app     # or: cargo run -p bolod-app for dev build
 ```
 
 ## Controls

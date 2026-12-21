@@ -1,5 +1,5 @@
 use eframe::egui::{self, Key, Modifiers, Pos2};
-use niro_core::*;
+use bolod_core::*;
 
 use crate::paint::hit_handle;
 use crate::state::*;

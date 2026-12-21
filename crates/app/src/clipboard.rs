@@ -1,6 +1,6 @@
 use crate::state::Editor;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use niro_core::{new_id, Item, Point, Rect};
+use bolod_core::{new_id, Item, Point, Rect};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -718,7 +718,7 @@ fn write_selection(ctx: &egui::Context, ed: &mut Editor) {
         write_image(ctx, ed, item);
         return;
     }
-    write_text(ctx, ed, format!("{} Tuckbeam board item(s)", items.len()));
+    write_text(ctx, ed, format!("{} bolod board item(s)", items.len()));
 }
 
 pub fn copy(ctx: &egui::Context, ed: &mut Editor, cut: bool) {

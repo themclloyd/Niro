@@ -1,9 +1,9 @@
 use eframe::egui::{self, pos2, Color32, FontId, Pos2, Rect, Stroke};
-use niro_core::*;
+use bolod_core::*;
 
 use crate::state::*;
 
-// Tuckbeam cobalt for selection outlines, handles, and drag previews —
+// bolod cobalt for selection outlines, handles, and drag previews —
 // matches the app accent (main.rs ACCENT)
 const SEL_COLOR: Color32 = crate::ACCENT;
 const DOT_COLOR: Color32 = Color32::from_rgb(204, 205, 227);
@@ -348,7 +348,7 @@ fn draw_chat(painter: &egui::Painter, ed: &Editor, origin: Pos2, canvas: Rect, d
 }
 
 /// Connector curve through world points a→b, rendered via the camera.
-/// Uses the same world-space cubic as `niro_core::connector_curve_points`
+/// Uses the same world-space cubic as `bolod_core::connector_curve_points`
 /// so hit-testing and connector-to-connector endpoints agree with the art.
 fn cubic_shape(
     cam: &Camera,
@@ -508,7 +508,7 @@ fn draw_frame(
     cam: &Camera,
     origin: Pos2,
     ed: &Editor,
-    r: &niro_core::Rect,
+    r: &bolod_core::Rect,
     id: &Id,
     name: &str,
     color: &str,
@@ -607,7 +607,7 @@ fn draw_link(
     painter: &egui::Painter,
     ed: &Editor,
     origin: Pos2,
-    rect: &niro_core::Rect,
+    rect: &bolod_core::Rect,
     label: &str,
 ) {
     let sr = ed.cam.to_screen_rect(*rect, origin);

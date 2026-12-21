@@ -11,7 +11,7 @@ mod store;
 static HANDWRITING_FONT: &[u8] = include_bytes!("../assets/PatrickHand.ttf");
 
 use eframe::egui::{self, pos2, vec2, Color32, RichText, Sense, Stroke};
-use niro_core::*;
+use bolod_core::*;
 use state::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -248,7 +248,7 @@ struct PreviewEntry {
     count: usize,
 }
 
-struct TuckbeamApp {
+struct BolodApp {
     ed: Editor,
     boards: Vec<store::BoardMeta>,
     screen: Screen,
@@ -290,7 +290,7 @@ struct TuckbeamApp {
     corners_done: bool,
 }
 
-impl TuckbeamApp {
+impl BolodApp {
     fn new() -> Self {
         let settings = store::load_settings();
         let theme_override = match settings.theme.as_deref() {
@@ -425,7 +425,7 @@ impl TuckbeamApp {
     }
 }
 
-impl eframe::App for TuckbeamApp {
+impl eframe::App for BolodApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Theme: explicit override from settings, else follow the OS.
         let theme = self.theme_override.unwrap_or_else(|| {
@@ -523,7 +523,7 @@ impl eframe::App for TuckbeamApp {
     }
 }
 
-impl TuckbeamApp {
+impl BolodApp {
     /// Whether the status toast should currently be on screen.
     fn toast_visible(&self, now: f64) -> bool {
         !self.ed.status.is_empty() && now - self.status_since < 3.5
@@ -715,7 +715,7 @@ impl TuckbeamApp {
 // Home screen
 // ---------------------------------------------------------------------------
 
-impl TuckbeamApp {
+impl BolodApp {
     fn home_content(&mut self, ui: &mut egui::Ui) {
         self.refresh_previews();
         let ctx = ui.ctx().clone();
@@ -737,7 +737,7 @@ impl TuckbeamApp {
             ui.set_height(64.0);
             ui.add_space(gutter);
             let _ = brand(ui, 36.0);
-            ui.label(RichText::new("Tuckbeam").size(23.0).strong().color(txt(self.dark)));
+            ui.label(RichText::new("bolod").size(23.0).strong().color(txt(self.dark)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 window_caption(ui, &ctx, self.dark);
                 if ui.button(format!("{}   Settings", egui_phosphor::regular::GEAR)).clicked() {
@@ -1135,7 +1135,7 @@ impl TuckbeamApp {
             return;
         }
         let mut open = true;
-        let resp = egui::Modal::new(egui::Id::new("tuckbeam_settings"))
+        let resp = egui::Modal::new(egui::Id::new("bolod_settings"))
             .backdrop_color(Color32::from_rgba_unmultiplied(19, 16, 52, 100))
             .frame(dialog_frame(self.dark))
             .show(ctx, |ui| {
@@ -1147,7 +1147,7 @@ impl TuckbeamApp {
                     icons::SETTINGS_2,
                     ACCENT,
                     "Settings",
-                    "Tuckbeam on this device",
+                    "bolod on this device",
                 );
                 ui.label(RichText::new("Library theme").strong().color(txt(self.dark)));
                 let mut mode = match self.theme_override {
@@ -1216,7 +1216,7 @@ impl TuckbeamApp {
         if !self.name_prompt {
             return;
         }
-        let resp = egui::Modal::new(egui::Id::new("tuckbeam_name_prompt"))
+        let resp = egui::Modal::new(egui::Id::new("bolod_name_prompt"))
             .backdrop_color(Color32::from_rgba_unmultiplied(19, 16, 52, 100))
             .frame(dialog_frame(self.dark))
             .show(ctx, |ui| {
@@ -1227,7 +1227,7 @@ impl TuckbeamApp {
                     self.dark,
                     icons::USER,
                     ACCENT,
-                    "Welcome to Tuckbeam",
+                    "Welcome to bolod",
                     "What should we call you?",
                 );
                 ui.label(
@@ -1286,7 +1286,7 @@ impl TuckbeamApp {
             });
         let mut cancelled = false;
         let mut confirmed = false;
-        let resp = egui::Modal::new(egui::Id::new("tuckbeam_confirm_delete"))
+        let resp = egui::Modal::new(egui::Id::new("bolod_confirm_delete"))
             .backdrop_color(Color32::from_rgba_unmultiplied(19, 16, 52, 100))
             .frame(dialog_frame(self.dark))
             .show(ctx, |ui| {
@@ -1508,7 +1508,7 @@ fn resize_edges(ctx: &egui::Context) {
         ),
     ];
     for (i, (rect, dir)) in strips.into_iter().enumerate() {
-        egui::Area::new(egui::Id::new(("tuckbeam_resize", i)))
+        egui::Area::new(egui::Id::new(("bolod_resize", i)))
             .order(egui::Order::Middle)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
@@ -1520,7 +1520,7 @@ fn resize_edges(ctx: &egui::Context) {
     }
 }
 
-impl TuckbeamApp {
+impl BolodApp {
     /// Slim top strip: wordmark, board name, document actions.
     fn top_bar(&mut self, ctx: &egui::Context) {
         use crate::icons as ic;
@@ -1532,7 +1532,7 @@ impl TuckbeamApp {
                 floating_frame().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     ui.horizontal(|ui| {
-                    if brand(ui, 34.0).on_hover_text("Tuckbeam • All boards").clicked() {
+                    if brand(ui, 34.0).on_hover_text("bolod • All boards").clicked() {
                         self.go_home();
                     }
                     if !compact {
@@ -2485,7 +2485,7 @@ fn hud_icon(ui: &mut egui::Ui, dark: bool, icon: &str, tip: &str) -> egui::Respo
     resp.on_hover_text(tip)
 }
 
-impl TuckbeamApp {
+impl BolodApp {
     fn tool_button(&mut self, ui: &mut egui::Ui, tool: Tool) {
         let active = self.ed.tool == tool;
         let (rect, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
@@ -3060,7 +3060,7 @@ fn history_icon(p: &egui::Painter, r: egui::Rect, undo: bool, c: Color32) {
 // Inspector content (selection properties)
 // ---------------------------------------------------------------------------
 
-impl TuckbeamApp {
+impl BolodApp {
     fn props_content(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
@@ -3994,7 +3994,7 @@ fn edit_overlay(ui: &mut egui::Ui, ed: &mut Editor, dark: bool, save: bool) {
 
     // For text items, measure the content and size the editor to it. The
     // same rect is applied to the item when the edit commits.
-    let mut fit_world: Option<niro_core::Rect> = None;
+    let mut fit_world: Option<bolod_core::Rect> = None;
     let sr = match t.kind {
         EditKind::Text => {
             let galley =
@@ -4005,7 +4005,7 @@ fn edit_overlay(ui: &mut egui::Ui, ed: &mut Editor, dark: bool, save: bool) {
             let pad_y = base_fs * 0.14;
             let w = (galley.size().x as f64 / z).max(base_fs as f64 * 3.0) + pad_x as f64 * 2.0;
             let h = (galley.size().y as f64 / z).max(base_fs as f64 * 1.3) + pad_y as f64 * 2.0;
-            let wr = niro_core::Rect::new(world_rect.x, world_rect.y, w, h);
+            let wr = bolod_core::Rect::new(world_rect.x, world_rect.y, w, h);
             fit_world = Some(wr);
             ed.cam.to_screen_rect(wr, canvas.min).expand(2.0)
         }
@@ -4259,7 +4259,7 @@ fn round_window_corners() {}
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Tuckbeam")
+            .with_title("bolod")
             .with_icon(app_icon())
             .with_decorations(false)
             .with_inner_size([1440.0, 900.0])
@@ -4267,7 +4267,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Tuckbeam",
+        "bolod",
         options,
         Box::new(|cc| {
             install_font(&cc.egui_ctx);
@@ -4280,7 +4280,7 @@ fn main() -> eframe::Result<()> {
                 s.spacing.button_padding = vec2(12.0, 5.0);
                 s.spacing.interact_size = vec2(30.0, 26.0);
             });
-            Ok(Box::new(TuckbeamApp::new()))
+            Ok(Box::new(BolodApp::new()))
         }),
     )
 }
@@ -4337,7 +4337,7 @@ fn canvas_controls_fit_window() {
         ctx.style_mut(|s| s.spacing.button_padding = vec2(12.0, 5.0));
         install_font(&ctx);
         ctx.set_visuals(visuals(false));
-        let mut app = TuckbeamApp::new();
+        let mut app = BolodApp::new();
         app.dark = false;
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         for _ in 0..3 {

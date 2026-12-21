@@ -5,7 +5,7 @@
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use image::ImageEncoder as _;
-use niro_core::*;
+use bolod_core::*;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -629,7 +629,7 @@ pub fn render_pdf(board: &Board, only: Option<&[Id]>) -> Option<Vec<u8>> {
     let (png, w, h, _) = render_png(board, only, 2.0)?;
     let mut warnings = Vec::new();
     let image = printpdf::RawImage::decode_from_bytes(&png, &mut warnings).ok()?;
-    let mut doc = printpdf::PdfDocument::new("Tuckbeam board");
+    let mut doc = printpdf::PdfDocument::new("bolod board");
     let image_id = doc.add_image(&image);
     // At 300 dpi one pixel is 0.24 pt (~0.0847 mm), so the image fills
     // the page.

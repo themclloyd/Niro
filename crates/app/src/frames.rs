@@ -1,6 +1,6 @@
 use crate::{alpha, glyph, icons, txt, txt_dim, ACCENT};
 use egui::{pos2, vec2, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
-use niro_core::Point;
+use bolod_core::Point;
 
 const PRESETS: [(&str, Option<f64>); 6] = [
     ("Free", None),

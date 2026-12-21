@@ -1,16 +1,16 @@
 [package]
-name = "niro-app"
+name = "bolod-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "Tuckbeam"
+name = "bolod"
 path = "src/main.rs"
 
 [dependencies]
 ttf-parser = { version = "0.25.1", default-features = false }
-niro-core = { path = "../core" }
+bolod-core = { path = "../core" }
 eframe = "0.32"
 egui = "0.32"
 serde.workspace = true

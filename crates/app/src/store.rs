@@ -1,4 +1,4 @@
-use niro_core::Board;
+use bolod_core::Board;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -13,7 +13,7 @@ pub struct BoardMeta {
 pub fn boards_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Niro")
+        .join("bolod")
         .join("boards")
 }
 
@@ -42,12 +42,12 @@ pub fn load(path: &PathBuf) -> std::io::Result<Board> {
     let mut board: Board = serde_json::from_str(&s).map_err(std::io::Error::other)?;
     // Recognize grids from the original picker by their name and cell style.
     let shapes: std::collections::HashSet<_> = board.items.iter().filter_map(|item| match item {
-        niro_core::Item::Shape { id, kind: niro_core::ShapeKind::Rect, stroke, .. }
+        bolod_core::Item::Shape { id, kind: bolod_core::ShapeKind::Rect, stroke, .. }
             if stroke == "#94A3B8" => Some(id.clone()),
         _ => None,
     }).collect();
     for item in &mut board.items {
-        if let niro_core::Item::Group { name, members, table, .. } = item {
+        if let bolod_core::Item::Group { name, members, table, .. } = item {
             if name == "Table" && !members.is_empty() && members.iter().all(|id| shapes.contains(id)) {
                 *table = true;
             }
@@ -89,11 +89,11 @@ pub fn list() -> Vec<BoardMeta> {
     out
 }
 
-/// Where PNG exports are written: `%LOCALAPPDATA%\Niro\exports\`.
+/// Where PNG exports are written: `%LOCALAPPDATA%\bolod\exports\`.
 pub fn exports_dir() -> PathBuf {
     let d = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Niro")
+        .join("bolod")
         .join("exports");
     std::fs::create_dir_all(&d).ok();
     d
@@ -103,7 +103,7 @@ pub fn delete_board(path: &PathBuf) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
 
-/// User preferences persisted to `%LOCALAPPDATA%\Niro\settings.json`.
+/// User preferences persisted to `%LOCALAPPDATA%\bolod\settings.json`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     /// "light" | "dark" | absent = follow the OS.
@@ -123,7 +123,7 @@ fn default_autosave() -> bool {
 pub fn settings_file() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Niro")
+        .join("bolod")
         .join("settings.json")
 }
 
