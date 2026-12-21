@@ -39,7 +39,21 @@ pub fn save(board: &Board) -> std::io::Result<PathBuf> {
 
 pub fn load(path: &PathBuf) -> std::io::Result<Board> {
     let s = std::fs::read_to_string(path)?;
-    serde_json::from_str(&s).map_err(std::io::Error::other)
+    let mut board: Board = serde_json::from_str(&s).map_err(std::io::Error::other)?;
+    // Recognize grids from the original picker by their name and cell style.
+    let shapes: std::collections::HashSet<_> = board.items.iter().filter_map(|item| match item {
+        niro_core::Item::Shape { id, kind: niro_core::ShapeKind::Rect, stroke, .. }
+            if stroke == "#94A3B8" => Some(id.clone()),
+        _ => None,
+    }).collect();
+    for item in &mut board.items {
+        if let niro_core::Item::Group { name, members, table, .. } = item {
+            if name == "Table" && !members.is_empty() && members.iter().all(|id| shapes.contains(id)) {
+                *table = true;
+            }
+        }
+    }
+    Ok(board)
 }
 
 pub fn list() -> Vec<BoardMeta> {

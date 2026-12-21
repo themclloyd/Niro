@@ -135,16 +135,20 @@ pub enum StickyColor {
     Pink,
     Purple,
     Orange,
+    Teal,
+    Lime,
 }
 
 impl StickyColor {
-    pub const ALL: [StickyColor; 6] = [
+    pub const ALL: [StickyColor; 8] = [
         StickyColor::Yellow,
         StickyColor::Green,
         StickyColor::Blue,
         StickyColor::Pink,
         StickyColor::Purple,
         StickyColor::Orange,
+        StickyColor::Teal,
+        StickyColor::Lime,
     ];
     pub fn hex(self) -> &'static str {
         match self {
@@ -154,6 +158,8 @@ impl StickyColor {
             StickyColor::Pink => "#fbcfe8",
             StickyColor::Purple => "#ddd6fe",
             StickyColor::Orange => "#fed7aa",
+            StickyColor::Teal => "#99f6e4",
+            StickyColor::Lime => "#d9f99d",
         }
     }
     pub fn border_hex(self) -> &'static str {
@@ -164,6 +170,8 @@ impl StickyColor {
             StickyColor::Pink => "#f472b6",
             StickyColor::Purple => "#a78bfa",
             StickyColor::Orange => "#fb923c",
+            StickyColor::Teal => "#2dd4bf",
+            StickyColor::Lime => "#a3e635",
         }
     }
 }
@@ -348,10 +356,14 @@ pub enum Item {
         /// Nominal (max) stroke width in world units — also the fallback
         /// for hit-testing and for strokes saved before brush support.
         width: f64,
-        /// Per-point widths parallel to `points` (brush strokes taper
-        /// with speed). Empty on uniform pen strokes and old boards.
+        /// Per-point widths parallel to `points`. Empty on uniform pen
+        /// strokes and old boards; highlighter strokes keep uniform
+        /// width too — translucency lives in `opacity`.
         #[serde(default)]
         widths: Vec<f64>,
+        /// Stroke opacity 0.0..=1.0 — 1.0 for pen, ~0.35 for highlighter.
+        #[serde(default = "default_opacity")]
+        opacity: f64,
     },
     Frame {
         id: Id,
@@ -388,6 +400,8 @@ pub enum Item {
         name: String,
         #[serde(default)]
         collapsed: bool,
+        #[serde(default)]
+        table: bool,
         members: Vec<Id>,
     },
     /// A comment pin anchored at a canvas point (Miro comments). `rect`
@@ -415,6 +429,10 @@ pub struct CommentMessage {
 }
 
 pub fn default_line_spacing() -> f64 {
+    1.0
+}
+
+pub fn default_opacity() -> f64 {
     1.0
 }
 
@@ -705,6 +723,14 @@ impl Board {
             return Rect::default();
         }
         item.rect()
+    }
+
+    pub fn table_for(&self, cell: &Id) -> Option<(&Id, &[Id])> {
+        self.items.iter().find_map(|item| match item {
+            Item::Group { table: true, id, members, .. } if members.contains(cell) =>
+                Some((id, members.as_slice())),
+            _ => None,
+        })
     }
 
     /// The topmost group that directly lists `item_id` as a member, if any.
@@ -1124,6 +1150,7 @@ mod tests {
             id: id.into(),
             rect: Rect::default(),
             name: id.into(),
+            table: false,
             collapsed,
             members: members.iter().map(|m| m.to_string()).collect(),
         }
@@ -1194,6 +1221,7 @@ mod tests {
             id: "g".into(),
             rect: Rect::new(100.0, 100.0, 400.0, 300.0),
             name: "g".into(),
+            table: false,
             collapsed: true,
             members: vec![],
         };

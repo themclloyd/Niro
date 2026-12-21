@@ -1,4 +1,5 @@
-//! Export board (or selection) to PNG. The board is serialized to SVG
+//! Export board (or selection) to PNG or PDF. The board is serialized
+//! to SVG
 //! and rasterized with resvg — the same renderer already used for pasted
 //! SVG media, so system fonts make text come out right.
 
@@ -309,12 +310,24 @@ fn item_svg(p: &mut String, board: &Board, item: &Item) {
             color,
             ..
         } => {
-            let _ = writeln!(
-                p,
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\" fill-opacity=\"0.06\" stroke=\"{}\" stroke-width=\"3\"/>",
-                f(rect.x), f(rect.y), f(rect.w), f(rect.h), color, color
-            );
-            text_el(p, rect.x + 14.0, rect.y + 25.0, 17.0, INK, "start", name);
+            let _ = writeln!(p,
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"10\" fill=\"white\" stroke=\"{}\" stroke-opacity=\"0.6\" stroke-width=\"1.5\"/>",
+                f(rect.x), f(rect.y), f(rect.w), f(rect.h), color);
+            let _ = writeln!(p,
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"10\" fill=\"{}\" fill-opacity=\"0.028\"/>",
+                f(rect.x), f(rect.y), f(rect.w), f(rect.h), color);
+            let label = if name.trim().is_empty() { "Untitled" } else { name.as_str() };
+            let width = (label.chars().count() as f64 * 8.0 + 44.0).clamp(112.0, 320.0).min(rect.w);
+            if width >= 54.0 {
+                let _ = writeln!(p,
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"28\" rx=\"8\" fill=\"white\" stroke=\"{}\" stroke-opacity=\"0.3\"/>",
+                    f(rect.x), f(rect.y - 34.0), f(width), color);
+                let _ = writeln!(p, "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"{}\"/>", f(rect.x + 14.0), f(rect.y - 20.0), color);
+                let max = ((width - 32.0) / 8.0) as usize;
+                let mut title = label.chars().take(max).collect::<String>();
+                if label.chars().count() > max { title.pop(); title.push('…'); }
+                text_el(p, rect.x + 25.0, rect.y - 15.0, 14.0, INK, "start", &title);
+            }
         }
         Item::Group {
             rect,
@@ -322,6 +335,7 @@ fn item_svg(p: &mut String, board: &Board, item: &Item) {
             collapsed,
             ..
         } => {
+            if matches!(item, Item::Group { table: true, collapsed: false, .. }) { return; }
             if *collapsed {
                 let count = board.group_members(item.id()).len();
                 let label = if name.is_empty() {
@@ -376,7 +390,14 @@ fn item_svg(p: &mut String, board: &Board, item: &Item) {
             text,
             ..
         } => {
-            shape_svg(p, *rect, *kind, fill.as_deref(), stroke, *stroke_width, text);
+            if board.table_for(item.id()).is_some() {
+                let _ = writeln!(p, r#"<svg x="{}" y="{}" width="{}" height="{}" overflow="hidden"><rect width="100%" height="100%" fill="{}" stroke="{}" stroke-width="{}"/>"#,
+                    f(rect.x), f(rect.y), f(rect.w), f(rect.h), esc(fill.as_deref().unwrap_or("#ffffff")), esc(stroke), f(*stroke_width));
+                text_el(p, 10.0, rect.h / 2.0 + 5.0, 15.0, "#1E293B", "start", text);
+                p.push_str("</svg>");
+            } else {
+                shape_svg(p, *rect, *kind, fill.as_deref(), stroke, *stroke_width, text);
+            }
         }
         Item::Text {
             rect,
@@ -391,16 +412,18 @@ fn item_svg(p: &mut String, board: &Board, item: &Item) {
             points,
             color,
             width,
+            opacity,
             ..
         } => {
             if points.len() == 1 {
                 let _ = writeln!(
                     p,
-                    "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\"/>",
+                    "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" fill-opacity=\"{}\"/>",
                     f(points[0].x),
                     f(points[0].y),
                     f(width / 2.0),
-                    color
+                    color,
+                    f(*opacity)
                 );
             } else if points.len() > 1 {
                 let pts: Vec<String> = points
@@ -409,10 +432,11 @@ fn item_svg(p: &mut String, board: &Board, item: &Item) {
                     .collect();
                 let _ = writeln!(
                     p,
-                    "<polyline points=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+                    "<polyline points=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-opacity=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
                     pts.join(" "),
                     color,
-                    f(*width)
+                    f(*width),
+                    f(*opacity)
                 );
             }
         }
@@ -598,6 +622,32 @@ pub fn render_png(
     Some((png, w, h, rgba))
 }
 
+/// Render `board` (or just `only` ids) to a single-page PDF. The page
+/// holds the same PNG raster used for image export, sized so the image
+/// fills the page edge to edge.
+pub fn render_pdf(board: &Board, only: Option<&[Id]>) -> Option<Vec<u8>> {
+    let (png, w, h, _) = render_png(board, only, 2.0)?;
+    let mut warnings = Vec::new();
+    let image = printpdf::RawImage::decode_from_bytes(&png, &mut warnings).ok()?;
+    let mut doc = printpdf::PdfDocument::new("Tuckbeam board");
+    let image_id = doc.add_image(&image);
+    // At 300 dpi one pixel is 0.24 pt (~0.0847 mm), so the image fills
+    // the page.
+    let page = printpdf::PdfPage::new(
+        printpdf::Mm(w as f32 * 0.0846667),
+        printpdf::Mm(h as f32 * 0.0846667),
+        vec![printpdf::Op::UseXobject {
+            id: image_id,
+            transform: printpdf::XObjectTransform {
+                dpi: Some(300.0),
+                ..Default::default()
+            },
+        }],
+    );
+    let mut warnings = Vec::new();
+    Some(doc.with_pages(vec![page]).save(&printpdf::PdfSaveOptions::default(), &mut warnings))
+}
+
 /// Ids that travel with a selection for export: the selection itself
 /// plus connectors whose endpoints are both selected (same rule the
 /// internal clipboard uses).
@@ -612,4 +662,17 @@ pub fn export_ids(ed: &crate::state::Editor) -> Vec<Id> {
         }
     }
     ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_export_produces_pdf_bytes() {
+        let board = Board::new("test");
+        let pdf = render_pdf(&board, None).expect("pdf render");
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(pdf.windows(5).any(|w| w == b"%%EOF"));
+    }
 }

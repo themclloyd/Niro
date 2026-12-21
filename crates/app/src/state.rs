@@ -57,16 +57,19 @@ pub enum Tool {
     Text,
     Connector,
     Pen,
+    /// Precision eraser (Miro): drag across pen strokes to erase the
+    /// covered parts; stays active like the pen until another tool.
+    Eraser,
     Frame,
     /// Comment pin (Miro comments) — click canvas to drop a pin.
     Comment,
-    /// BPMN notation shapes — draws whichever kind is picked in the
-    /// tool's flyout (`Editor::bpmn_kind`).
-    Bpmn,
+    /// Emoji sticker — click canvas to drop the picked emoji as a PNG
+    /// media item.
+    Emoji,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Select,
         Tool::Hand,
         Tool::Sticky,
@@ -77,42 +80,48 @@ impl Tool {
         Tool::Text,
         Tool::Connector,
         Tool::Pen,
+        Tool::Eraser,
         Tool::Frame,
         Tool::Comment,
-        Tool::Bpmn,
+        Tool::Emoji,
     ];
     pub fn label(self) -> &'static str {
         match self {
             Tool::Select => "Select",
             Tool::Hand => "Hand",
-            Tool::Sticky => "Sticky",
-            Tool::Rect => "Rect",
+            Tool::Sticky => "Sticky note",
+            Tool::Rect => "Rectangle",
             Tool::Ellipse => "Ellipse",
             Tool::Diamond => "Diamond",
             Tool::Triangle => "Triangle",
             Tool::Text => "Text",
             Tool::Connector => "Connector",
-            Tool::Pen => "Brush",
+            Tool::Pen => "Pen",
+            Tool::Eraser => "Eraser",
             Tool::Frame => "Frame",
             Tool::Comment => "Comment",
-            Tool::Bpmn => "BPMN",
+            Tool::Emoji => "Emoji",
         }
     }
+    /// Miro hotkeys: V/H select-hand, T text, N sticky, R/O shapes,
+    /// L connector, P pen, E eraser, C comment, F frame.
     pub fn key_char(self) -> &'static str {
         match self {
             Tool::Select => "V",
             Tool::Hand => "H",
-            Tool::Sticky => "S",
+            Tool::Sticky => "N",
             Tool::Rect => "R",
             Tool::Ellipse => "O",
             Tool::Diamond => "D",
-            Tool::Triangle => "T",
-            Tool::Text => "X",
-            Tool::Connector => "C",
-            Tool::Pen => "B",
+            // Miro binds no hotkey to triangle — it lives in the shapes flyout
+            Tool::Triangle => "",
+            Tool::Text => "T",
+            Tool::Connector => "L",
+            Tool::Pen => "P",
+            Tool::Eraser => "E",
             Tool::Frame => "F",
-            Tool::Comment => "M",
-            Tool::Bpmn => "N",
+            Tool::Comment => "C",
+            Tool::Emoji => "M",
         }
     }
 }
@@ -165,13 +174,19 @@ pub enum Drag {
         end: usize,
         current: Point,
     },
-    /// Freehand brush stroke in progress. `widths` parallels `points`
-    /// (speed-based taper); `last_time` is the input timestamp of the
-    /// most recent sample, used to compute stroke speed.
+    /// Freehand pen stroke in progress. `widths` parallels `points`
+    /// (uniform pen width today; kept per-point so pressure-sensitive
+    /// brushes can taper later without a format change).
     Pen {
         points: Vec<Point>,
         widths: Vec<f64>,
-        last_time: f64,
+    },
+    /// Precision eraser drag (Miro): `pos` is the cursor in screen px
+    /// for the eraser-circle preview; `checkpointed` latches the undo
+    /// snapshot so a swipe that hits nothing leaves no empty step.
+    Eraser {
+        pos: egui::Pos2,
+        checkpointed: bool,
     },
 }
 
@@ -270,10 +285,35 @@ pub struct Editor {
     /// tool is active (Miro keeps the last-used style).
     pub pen_color: String,
     pub pen_width: f64,
+    pub eraser_radius: f64,
+    /// 1.0 for the pen, ~0.35 for the highlighter (Miro's translucent
+    /// marker variant of the pen).
+    pub pen_opacity: f64,
     /// Decoded media textures, keyed by item id.
     pub media_textures: std::cell::RefCell<std::collections::HashMap<Id, egui::TextureHandle>>,
-    /// Shape kind the BPMN tool currently draws.
-    pub bpmn_kind: ShapeKind,
+    /// Emoji preset the Emoji tool drops (picked in the dock flyout).
+    pub emoji: String,
+    /// Last-used sticky style — Miro keeps each tool's style so the next
+    /// note/shape/line comes out looking the same.
+    pub sticky_color: StickyColor,
+    pub sticky_custom: Option<String>,
+    /// Last-used text style for the Text tool.
+    pub text_size: f64,
+    pub text_color: String,
+    /// `"handwriting"` or `""` (default sans).
+    pub text_font: String,
+    /// Last-used connector style.
+    pub conn_color: String,
+    pub conn_width: f64,
+    pub conn_arrow_start: bool,
+    pub conn_arrow_end: bool,
+    /// Last-used shape style.
+    pub shape_fill: Option<String>,
+    pub shape_stroke: String,
+    pub shape_width: f64,
+    /// Last-used frame color.
+    pub frame_color: String,
+    pub frame_ratio: Option<f64>,
     /// Ephemeral chat bubble — typing on empty canvas (Miro "start typing
     /// on an empty canvas"). Cleared on send, Esc, click-away, or timeout.
     pub chat: Option<ChatBubble>,
@@ -376,7 +416,10 @@ const MIN_SIZE: f64 = 12.0;
 pub const MIN_SIZE_APP: f64 = MIN_SIZE;
 
 /// Color used for newly created frames (border + tint share the hue).
-pub const DEFAULT_FRAME_COLOR: &str = "#8b5cf6";
+pub const DEFAULT_FRAME_COLOR: &str = "#3b47e8";
+/// Precision-eraser reach in screen pixels (Miro's eraser is a fixed
+/// screen-size circle, not zoom-dependent).
+pub const ERASER_PX: f64 = 12.0;
 /// Preset colors for the pen tool's style flyout (Miro pen palette).
 pub const PEN_COLORS: [&str; 8] = [
     "#1c1917", // ink
@@ -393,7 +436,7 @@ pub const PEN_WIDTHS: [f64; 3] = [1.0, 2.0, 4.0];
 /// Preset frame colors, Miro-palette style. The inspector also offers a
 /// free-form picker for anything else.
 pub const FRAME_COLORS: [&str; 8] = [
-    "#3b82f6", // blue
+    DEFAULT_FRAME_COLOR,
     "#22c55e", // green
     "#eab308", // yellow
     "#f97316", // orange
@@ -402,6 +445,32 @@ pub const FRAME_COLORS: [&str; 8] = [
     "#14b8a6", // teal
     "#64748b", // slate
 ];
+/// Preset text colors for the Text tool flyout and inspector.
+pub const TEXT_COLORS: [&str; 8] = [
+    "#1c1917", // ink
+    "#57534e", // stone
+    "#dc2626", // red
+    "#ea580c", // orange
+    "#16a34a", // green
+    "#2563eb", // blue
+    "#7c3aed", // violet
+    "#db2777", // pink
+];
+/// Preset fills for new shapes — pastels like Miro's shape picker.
+/// `None` (no fill) is offered alongside these.
+pub const SHAPE_FILLS: [&str; 7] = [
+    "#ffffff", // white
+    "#dbeafe", // blue
+    "#dcfce7", // green
+    "#fef9c3", // yellow
+    "#fee2e2", // red
+    "#f3e8ff", // violet
+    "#ffedd5", // orange
+];
+/// Stroke widths for shapes and connectors (world units).
+pub const LINE_WIDTHS: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
+/// Font size presets for the Text tool flyout and inspector.
+pub const TEXT_SIZES: [f64; 5] = [16.0, 24.0, 32.0, 48.0, 72.0];
 
 impl Editor {
     pub fn new() -> Self {
@@ -430,8 +499,24 @@ impl Editor {
             active_group: None,
             pen_color: PEN_COLORS[0].into(),
             pen_width: PEN_WIDTHS[1],
+            eraser_radius: ERASER_PX,
+            pen_opacity: 1.0,
             media_textures: std::cell::RefCell::new(std::collections::HashMap::new()),
-            bpmn_kind: ShapeKind::UserTask,
+            emoji: "😀".into(),
+            sticky_color: StickyColor::Yellow,
+            sticky_custom: None,
+            text_size: 28.0,
+            text_color: "#1c1917".into(),
+            text_font: "handwriting".into(),
+            conn_color: "#1c1917".into(),
+            conn_width: 0.5,
+            conn_arrow_start: false,
+            conn_arrow_end: true,
+            shape_fill: Some("#ffffff".into()),
+            shape_stroke: "#1c1917".into(),
+            shape_width: 0.5,
+            frame_color: DEFAULT_FRAME_COLOR.into(),
+            frame_ratio: None,
             chat: None,
             find_open: false,
             snap_lines: Vec::new(),
@@ -462,6 +547,47 @@ impl Editor {
 
     pub fn checkpoint(&mut self) {
         self.doc.checkpoint();
+    }
+
+    /// Drop the current emoji preset onto the canvas as a PNG media item
+    /// centered on `world`.
+    /// Falls back to a plain text item where rasterization is
+    /// unavailable (non-Windows).
+    pub fn drop_emoji(&mut self, world: Point) {
+        use crate::emoji::{emoji_png, EMOJI_SIZE};
+        self.checkpoint();
+        let id = new_id();
+        let item = match emoji_png(&self.emoji) {
+            Some(png) => Item::Media {
+                id: id.clone(),
+                rect: Rect::new(
+                    world.x - EMOJI_SIZE / 2.0,
+                    world.y - EMOJI_SIZE / 2.0,
+                    EMOJI_SIZE,
+                    EMOJI_SIZE,
+                ),
+                mime: "image/png".into(),
+                name: "emoji.png".into(),
+                data: std::sync::Arc::from(png.as_slice()),
+            },
+            None => Item::Text {
+                id: id.clone(),
+                rect: Rect::new(
+                    world.x - EMOJI_SIZE / 2.0,
+                    world.y - EMOJI_SIZE / 2.6,
+                    EMOJI_SIZE,
+                    EMOJI_SIZE / 1.3,
+                ),
+                text: self.emoji.clone(),
+                font_size: 110.0,
+                color: "#1c1917".into(),
+                font_family: String::new(),
+            },
+        };
+        self.doc.board.add(item);
+        self.selection = vec![id];
+        self.dirty = true;
+        self.status = "Added emoji".into();
     }
 
     /// Ids that actually move when the current selection moves:
@@ -618,13 +744,57 @@ impl Editor {
             id: id.clone(),
             rect,
             name: format!("Frame {}", n),
-            color: DEFAULT_FRAME_COLOR.into(),
+            color: self.frame_color.clone(),
             ratio: None,
         });
         self.selection = vec![id.clone()];
         self.open_edit(id, EditKind::FrameName);
         self.dirty = true;
         self.status = "Frame created — rename it or press Esc".into();
+    }
+
+    /// Keep cells editable using the board's existing shape and group tools.
+    pub fn insert_table(&mut self, center: Point, rows: usize, cols: usize) {
+        let (w, h) = (144.0, 52.0);
+        let width = w * cols as f64;
+        let height = h * rows as f64;
+        let x = center.x - width / 2.0;
+        let y = center.y - height / 2.0;
+        self.checkpoint();
+        let mut members = Vec::new();
+        for row in 0..rows {
+            for col in 0..cols {
+                let id = new_id();
+                members.push(id.clone());
+                self.doc.board.add(Item::Shape {
+                    id,
+                    rect: Rect::new(x + col as f64 * w, y + row as f64 * h, w, h),
+                    kind: ShapeKind::Rect,
+                    fill: Some(match row {
+                        0 => "#E0E7FF",
+                        n if n % 2 == 0 => "#F6F8FC",
+                        _ => "#FFFFFF",
+                    }.into()),
+                    stroke: "#CBD5E1".into(),
+                    stroke_width: 1.0,
+                    text: String::new(),
+                });
+            }
+        }
+        let id = new_id();
+        self.doc.board.add(Item::Group {
+            id: id.clone(),
+            rect: Rect::new(x - GROUP_PAD, y - GROUP_PAD, width + 2.0 * GROUP_PAD, height + 2.0 * GROUP_PAD),
+            name: "Table".into(),
+            table: true,
+            collapsed: false,
+            members,
+        });
+        self.selection = vec![id];
+        self.active_group = None;
+        self.tool = Tool::Select;
+        self.dirty = true;
+        self.status = "Click a cell to type · Tab moves across · Enter moves down".into();
     }
 
     /// Miro "Group" (Ctrl+G): nest the selection into one clickable unit.
@@ -677,6 +847,7 @@ impl Editor {
                 b.h + 2.0 * GROUP_PAD,
             ),
             name: format!("Group {}", n),
+            table: false,
             collapsed: false,
             members,
         });
@@ -1270,6 +1441,14 @@ impl Editor {
         }
     }
 
+    pub fn edit_cell(&mut self, table: Id, cell: Id) {
+        self.selection = vec![table];
+        self.active_group = None;
+        self.tool = Tool::Select;
+        self.open_edit(cell, EditKind::ShapeText);
+        self.status.clear();
+    }
+
     pub fn open_edit(&mut self, id: Id, kind: EditKind) {
         self.status = "Editing — Esc cancels · click away or Ctrl+Enter to finish".into();
         self.edit_text = match (&kind, self.doc.board.item(&id)) {
@@ -1426,5 +1605,57 @@ impl Editor {
 
     pub fn zoom_pct(&self) -> String {
         format!("{}%", (self.cam.zoom * 100.0).round() as i32)
+    }
+
+    /// Zoom so `r` (world coords) fits inside the canvas with `margin`
+    /// world units of breathing room, centered — Miro's "zoom to fit".
+    pub fn zoom_to_world_rect(&mut self, r: Rect, margin: f64) {
+        let Some(canvas) = self.canvas_rect else {
+            return;
+        };
+        let w = (r.w + 2.0 * margin).max(1.0);
+        let h = (r.h + 2.0 * margin).max(1.0);
+        let zx = canvas.width() as f64 / w;
+        let zy = canvas.height() as f64 / h;
+        let zoom = zx.min(zy).clamp(0.05, 8.0);
+        self.cam.zoom = zoom;
+        let c = r.center();
+        // cam offsets are canvas-local: screen = canvas.min + world*zoom + off
+        self.cam.off_x = canvas.width() as f64 / 2.0 - c.x * zoom;
+        self.cam.off_y = canvas.height() as f64 / 2.0 - c.y * zoom;
+    }
+
+    /// Zoom so all visible board content fits the canvas — Miro's
+    /// "zoom to fit". Collapsed-group members don't count (they're hidden).
+    pub fn zoom_to_fit(&mut self) {
+        let hidden = self.doc.board.collapsed_hidden();
+        let mut u: Option<Rect> = None;
+        for item in &self.doc.board.items {
+            if hidden.contains(item.id()) {
+                continue;
+            }
+            let b = self.doc.board.item_bounds(item);
+            let pad = match item {
+                Item::Connector { stroke_width, .. } => *stroke_width,
+                Item::PenStroke { width, .. } => *width,
+                Item::Shape { stroke_width, .. } => *stroke_width,
+                _ => 12.0,
+            };
+            let b = Rect::new(b.x - pad, b.y - pad, b.w + 2.0 * pad, b.h + 2.0 * pad);
+            if b.w <= 0.0 || b.h <= 0.0 {
+                continue;
+            }
+            u = Some(match u {
+                Some(a) => a.union(&b),
+                None => b,
+            });
+        }
+        match u {
+            Some(r) => self.zoom_to_world_rect(r, 60.0),
+            None => {
+                self.cam.zoom = 1.0;
+                self.status = "Board is empty".into();
+            }
+        }
     }
 }

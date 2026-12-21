@@ -388,13 +388,13 @@ fn media_payload(mime: &str, name: &str, data: &[u8]) -> Option<Payload> {
         mime.to_string()
     };
     if mime.starts_with("image/svg") || is_svg_markup(std::str::from_utf8(data).unwrap_or("")) {
-        let (width, height) = svg_dimensions(data).unwrap_or((480.0, 360.0));
+        let (width, height) = svg_dimensions(data).unwrap_or((480, 360));
         return Some(Payload::Media(ImageData {
             mime: "image/svg+xml".into(),
             name: name.into(),
             data: Arc::from(data),
-            width: width.round().max(1.0) as usize,
-            height: height.round().max(1.0) as usize,
+            width: width.max(1),
+            height: height.max(1),
             key: format!("media:{}", hash_bytes(data)),
         }));
     }
@@ -475,19 +475,17 @@ fn file_payload(path: &Path) -> Option<Payload> {
     let mime = mime_for_path(path)?;
     let data = std::fs::read(path).ok()?;
     let (width, height) = if mime == "image/svg+xml" {
-        svg_dimensions(&data).unwrap_or((480.0, 360.0))
+        svg_dimensions(&data).unwrap_or((480, 360))
     } else {
-        raster_dimensions(&data)
-            .map(|(w, h)| (w as f64, h as f64))
-            .unwrap_or((480.0, 360.0))
+        raster_dimensions(&data).unwrap_or((480, 360))
     };
     let key = format!("file:{}", hash_bytes(&data));
     Some(Payload::Media(ImageData {
         mime,
         name,
         data: Arc::from(data),
-        width: width.round().max(1.0) as usize,
-        height: height.round().max(1.0) as usize,
+        width: width.max(1),
+        height: height.max(1),
         key,
     }))
 }
@@ -720,7 +718,7 @@ fn write_selection(ctx: &egui::Context, ed: &mut Editor) {
         write_image(ctx, ed, item);
         return;
     }
-    write_text(ctx, ed, format!("{} Niro board item(s)", items.len()));
+    write_text(ctx, ed, format!("{} Tuckbeam board item(s)", items.len()));
 }
 
 pub fn copy(ctx: &egui::Context, ed: &mut Editor, cut: bool) {

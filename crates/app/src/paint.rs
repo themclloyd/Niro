@@ -3,11 +3,42 @@ use niro_core::*;
 
 use crate::state::*;
 
-// Miro-ish azure for selection outlines, handles, and drag previews
-const SEL_COLOR: Color32 = Color32::from_rgb(59, 130, 246);
-const DOT_COLOR: Color32 = Color32::from_rgb(213, 211, 209);
+// Tuckbeam cobalt for selection outlines, handles, and drag previews —
+// matches the app accent (main.rs ACCENT)
+const SEL_COLOR: Color32 = crate::ACCENT;
+const DOT_COLOR: Color32 = Color32::from_rgb(204, 205, 227);
 const INK: Color32 = Color32::from_rgb(28, 25, 23);
 const HANDLE_HALF: f32 = 6.0;
+
+/// Canvas surface — follows the app theme so the chrome and the board
+/// don't clash (dark chrome over a white canvas looked broken).
+pub fn canvas_bg(dark: bool) -> Color32 {
+    if dark {
+        // deep indigo-charcoal — a hint of the brand accent in the dark theme
+        Color32::from_rgb(23, 23, 31)
+    } else {
+        Color32::from_rgb(249, 249, 254)
+    }
+}
+
+/// Dot-grid color: light gray dots on white, faint white dots on dark.
+fn dot_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_white_alpha(34)
+    } else {
+        DOT_COLOR
+    }
+}
+
+/// Ink for canvas chrome text (frame names, group labels) that sits
+/// directly on the canvas background.
+pub fn canvas_ink(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(245, 245, 247)
+    } else {
+        INK
+    }
+}
 
 pub const HANDLE_COUNT: usize = 8;
 
@@ -34,10 +65,30 @@ pub fn hit_handle(rect: Rect, p: Pos2) -> Option<usize> {
     None
 }
 
+/// The embedded Patrick Hand font — same family canvas `Item::Text` uses
+/// when `font_family == "handwriting"`.
+fn hand(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("handwriting".into()))
+}
+
 fn hex_color(hex: &str, fallback: Color32) -> Color32 {
     // Color32::from_hex requires the '#' prefix — stripping it made every
     // parse fail, so all item colors rendered as their fallbacks
     Color32::from_hex(hex).unwrap_or(fallback)
+}
+
+/// Scale a color's alpha — used for highlighter pen strokes.
+fn fade_alpha(c: Color32, opacity: f64) -> Color32 {
+    let o = opacity.clamp(0.0, 1.0) as f32;
+    if (o - 1.0).abs() < 0.001 {
+        return c;
+    }
+    Color32::from_rgba_unmultiplied(
+        c.r(),
+        c.g(),
+        c.b(),
+        (c.a() as f32 * o).round().clamp(0.0, 255.0) as u8,
+    )
 }
 
 fn sticky_bg(c: &StickyColor) -> Color32 {
@@ -113,13 +164,13 @@ fn layout_sticky_text(
 
 /// Paint the whole canvas into `rect` (canvas-local coords).
 /// `find` is `(query, current_index)` for find & replace highlights.
-pub fn paint(ui: &egui::Ui, ed: &Editor, rect: Rect, find: (&str, usize)) {
+pub fn paint(ui: &egui::Ui, ed: &Editor, rect: Rect, find: (&str, usize), dark: bool) {
     let painter = ui.painter().with_clip_rect(rect);
     let origin = rect.min;
     let cam = ed.cam;
     let zoom = cam.zoom as f32;
 
-    painter.rect_filled(rect, 0.0, Color32::WHITE);
+    painter.rect_filled(rect, 0.0, canvas_bg(dark));
 
     let live_ids: std::collections::HashSet<Id> =
         ed.doc.board.items.iter().map(|i| i.id().clone()).collect();
@@ -143,13 +194,15 @@ pub fn paint(ui: &egui::Ui, ed: &Editor, rect: Rect, find: (&str, usize)) {
         let mut gy = (tl.y / step).floor() * step;
         while gy <= br.y {
             let s = cam.to_screen(Point::new(gx, gy), origin);
-            painter.circle_filled(s, 1.1, DOT_COLOR);
+            painter.circle_filled(s, 0.95, dot_color(dark));
             gy += step;
         }
         gx += step;
     }
 
+    let hidden = ed.doc.board.collapsed_hidden();
     for item in &ed.doc.board.items {
+        if hidden.contains(item.id()) { continue; }
         if let Item::Frame {
             id,
             rect: r,
@@ -161,13 +214,17 @@ pub fn paint(ui: &egui::Ui, ed: &Editor, rect: Rect, find: (&str, usize)) {
             draw_frame(&painter, &cam, origin, ed, r, id, name, color);
         }
     }
-    // members of collapsed groups are hidden — the group draws as a chip
-    let hidden = ed.doc.board.collapsed_hidden();
+    let cells: std::collections::HashSet<&Id> = ed.doc.board.items.iter()
+        .filter_map(|i| match i {
+            Item::Group { table: true, members, .. } => Some(members),
+            _ => None,
+        }).flatten().collect();
+    // Members of collapsed groups are hidden.
     for item in &ed.doc.board.items {
         if hidden.contains(item.id()) {
             continue;
         }
-        draw_item(&painter, ed, origin, item);
+        draw_item(&painter, ed, origin, item, dark, cells.contains(item.id()));
     }
 
     // connector drag preview
@@ -191,16 +248,25 @@ pub fn paint(ui: &egui::Ui, ed: &Editor, rect: Rect, find: (&str, usize)) {
             widths,
             &ed.pen_color,
             ed.pen_width,
+            ed.pen_opacity,
         );
+    }
+    if ed.tool == Tool::Eraser && !ui.ctx().is_pointer_over_area() {
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p) && !ed.blocked_at(*p)) {
+            painter.circle(pos, ed.eraser_radius as f32, Color32::from_white_alpha(150),
+                Stroke::new(1.5_f32, SEL_COLOR));
+        }
     }
 
     draw_pending(&painter, ed, origin, zoom);
     draw_find_marks(&painter, ed, origin, find);
-    draw_selection(&painter, ed, origin);
-    draw_connector_edit(&painter, ed, origin);
+    if ed.tool == Tool::Select {
+        draw_selection(&painter, ed, origin);
+        draw_connector_edit(&painter, ed, origin);
+    }
     draw_marquee(&painter, ed, origin);
     draw_snap_lines(&painter, ed, origin, rect);
-    draw_chat(&painter, ed, origin, rect);
+    draw_chat(&painter, ed, origin, rect, dark);
     draw_drag_preview(&painter, ed, rect);
 }
 
@@ -247,22 +313,27 @@ fn draw_snap_lines(painter: &egui::Painter, ed: &Editor, origin: Pos2, canvas: R
 }
 
 /// The ephemeral chat bubble that appears when typing on empty canvas.
-fn draw_chat(painter: &egui::Painter, ed: &Editor, origin: Pos2, canvas: Rect) {
+fn draw_chat(painter: &egui::Painter, ed: &Editor, origin: Pos2, canvas: Rect, dark: bool) {
     let Some(chat) = &ed.chat else {
         return;
     };
     let sp = ed.cam.to_screen(chat.pos, origin);
-    let font = FontId::proportional(15.0);
-    let galley = painter.layout(chat.text.clone(), font, Color32::WHITE, 280.0);
+    let font = hand(15.0);
+    // bubble inverts with the canvas theme so it stays readable
+    let (bg, fg) = if dark {
+        (Color32::from_rgb(235, 235, 240), INK)
+    } else {
+        (Color32::from_rgb(28, 25, 23), Color32::WHITE)
+    };
+    let galley = painter.layout(chat.text.clone(), font, fg, 280.0);
     let pad = egui::vec2(12.0, 9.0);
     let size = galley.size() + pad * 2.0;
     let mut pos = sp + egui::vec2(16.0, -size.y - 14.0);
     pos.x = pos.x.clamp(canvas.min.x + 8.0, (canvas.max.x - size.x - 8.0).max(canvas.min.x + 8.0));
     pos.y = pos.y.max(canvas.min.y + 8.0);
     let r = Rect::from_min_size(pos, size);
-    let bg = Color32::from_rgb(28, 25, 23);
     painter.rect_filled(r, 12.0, bg);
-    painter.galley(r.min + pad, galley, Color32::WHITE);
+    painter.galley(r.min + pad, galley, fg);
     // little tail: apex at the spot where typing started, base on the
     // bubble's bottom edge
     painter.add(egui::Shape::convex_polygon(
@@ -309,8 +380,9 @@ fn draw_pen_stroke(
     widths: &[f64],
     color: &str,
     width: f64,
+    opacity: f64,
 ) {
-    let col = hex_color(color, INK);
+    let col = fade_alpha(hex_color(color, INK), opacity);
     let zoom = cam.zoom;
     if points.len() == 1 {
         // a tap leaves a dot
@@ -443,19 +515,12 @@ fn draw_frame(
 ) {
     let sr = cam.to_screen_rect(*r, origin);
     let col = hex_color(color, Color32::from_rgb(139, 92, 246));
-    // Miro frame: a faint tint of the frame color over the canvas, a solid
-    // border in the same hue, and the name inside the top-left corner.
-    let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 22);
-    painter.rect_filled(sr, 0.0, fill);
-    painter.rect_stroke(sr, 0.0, Stroke::new(3.0_f32, col), egui::StrokeKind::Inside);
-    if !ed.edit.as_ref().is_some_and(|t| t.id == *id) {
-        painter.text(
-            pos2(sr.left() + 14.0, sr.top() + 9.0),
-            egui::Align2::LEFT_TOP,
-            name,
-            FontId::proportional(17.0 * cam.zoom as f32),
-            INK,
-        );
+    let editing = ed.edit.as_ref().is_some_and(|t| t.id == *id);
+    let selected = ed.tool == Tool::Select && ed.selection.contains(id);
+    crate::frames::surface(painter, sr, col, selected);
+    crate::frames::label(painter, sr, name, col, editing);
+    if selected && ed.selection.len() == 1 && !editing {
+        crate::frames::dimensions(painter, sr, r.w, r.h);
     }
 }
 
@@ -556,7 +621,7 @@ fn draw_link(
         Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
-    let font = FontId::proportional(16.0 * zoom);
+    let font = hand(16.0 * zoom);
     let ink = Color32::from_rgb(30, 64, 175);
     let pad = 14.0 * zoom;
     let galley = painter.layout_no_wrap(label.to_string(), font.clone(), ink);
@@ -576,7 +641,7 @@ fn draw_link(
     );
 }
 
-fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
+fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item, dark: bool, cell: bool) {
     let cam = ed.cam;
     match item {
         Item::Sticky {
@@ -602,7 +667,7 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
             // default). "- "/"1. " line prefixes render as lists and
             // `line_spacing` scales the gap between lines.
             let pad = (14.0 * cam.zoom) as f32;
-            let font = FontId::proportional((sticky_font_size(rect.h) * cam.zoom) as f32);
+            let font = hand((sticky_font_size(rect.h) * cam.zoom) as f32);
             let ink = Color32::from_rgb(41, 37, 36);
             let max_w = (sr.width() - 2.0 * pad).max(1.0);
             let rows = layout_sticky_text(&painter, text, &font, ink, max_w);
@@ -645,59 +710,21 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
             let fill_c = fill.as_deref().map(|f| hex_color(f, Color32::WHITE));
             let stroke_c = hex_color(stroke, INK);
             let w = (*stroke_width * cam.zoom) as f32;
-            let radius = (8.0 * cam.zoom) as f32;
-            // BPMN kinds draw through their base geometry; decorations
-            // (gateway marks, task glyphs, end-event ring) go on after
-            match kind.base_kind() {
-                ShapeKind::Rect => {
-                    if let Some(f) = fill_c {
-                        painter.rect_filled(sr, radius, f);
-                    }
-                    painter.rect_stroke(
-                        sr,
-                        radius,
-                        Stroke::new(w, stroke_c),
-                        egui::StrokeKind::Inside,
+            if cell {
+                let z = cam.zoom as f32;
+                painter.rect_filled(sr, 0.0, fill_c.unwrap_or(Color32::WHITE));
+                painter.rect_stroke(sr, 0.0, Stroke::new(w.max(0.6), stroke_c), egui::StrokeKind::Middle);
+                if !text.is_empty() && !ed.edit.as_ref().is_some_and(|t| t.id == *id) {
+                    painter.with_clip_rect(sr.shrink(2.0 * z)).text(
+                        sr.left_center() + egui::vec2(10.0 * z, 0.0),
+                        egui::Align2::LEFT_CENTER, text, FontId::proportional(15.0 * z),
+                        Color32::from_rgb(30, 41, 59),
                     );
                 }
-                ShapeKind::Ellipse => {
-                    let c = sr.center();
-                    let rad = sr.size() / 2.0;
-                    if let Some(f) = fill_c {
-                        painter.add(egui::Shape::ellipse_filled(c, rad, f));
-                    }
-                    painter.add(egui::Shape::ellipse_stroke(
-                        c,
-                        rad,
-                        Stroke::new(w, stroke_c),
-                    ));
-                }
-                ShapeKind::Diamond | ShapeKind::Triangle => {
-                    let c = sr.center();
-                    let pts: Vec<Pos2> = match kind.base_kind() {
-                        ShapeKind::Diamond => vec![
-                            pos2(c.x, sr.top()),
-                            pos2(sr.right(), c.y),
-                            pos2(c.x, sr.bottom()),
-                            pos2(sr.left(), c.y),
-                        ],
-                        _ => vec![
-                            pos2(c.x, sr.top()),
-                            pos2(sr.right(), sr.bottom()),
-                            pos2(sr.left(), sr.bottom()),
-                        ],
-                    };
-                    if let Some(f) = fill_c {
-                        painter.add(egui::Shape::convex_polygon(pts.clone(), f, Stroke::NONE));
-                    }
-                    painter.add(egui::Shape::line(pts.clone(), Stroke::new(w, stroke_c)));
-                    painter.add(egui::Shape::line(
-                        vec![pts[pts.len() - 1], pts[0]],
-                        Stroke::new(w, stroke_c),
-                    ));
-                }
-                _ => {}
+                return;
             }
+            let radius = (8.0 * cam.zoom) as f32;
+            draw_geometry(painter, sr, kind, fill_c, stroke_c, w, radius);
             // BPMN decorations
             let c = sr.center();
             match kind {
@@ -758,7 +785,7 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
             }
             // centered label inside the shape (hidden while its editor is open)
             if !text.is_empty() && !ed.edit.as_ref().is_some_and(|t| t.id == *id) {
-                let font = FontId::proportional((18.0 * cam.zoom) as f32);
+                let font = hand((18.0 * cam.zoom) as f32);
                 let ink = hex_color(stroke, INK);
                 let pad = (12.0 * cam.zoom) as f32;
                 let galley =
@@ -803,9 +830,12 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
             widths,
             color,
             width,
+            opacity,
             ..
         } => {
-            draw_pen_stroke(painter, &cam, origin, points, widths, color, *width);
+            draw_pen_stroke(
+                painter, &cam, origin, points, widths, color, *width, *opacity,
+            );
         }
         Item::Connector {
             from: _,
@@ -864,7 +894,7 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
                 c,
                 egui::Align2::CENTER_CENTER,
                 initial.to_string(),
-                FontId::proportional(r * 1.15),
+                hand(r * 1.15),
                 Color32::WHITE,
             );
             // reply-count badge
@@ -877,7 +907,7 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
                     bc,
                     egui::Align2::CENTER_CENTER,
                     messages.len().to_string(),
-                    FontId::proportional(br * 1.15),
+                    hand(br * 1.15),
                     Color32::from_rgb(51, 65, 85),
                 );
             }
@@ -895,7 +925,17 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
                 let sr = cam.to_screen_rect(item.display_rect(), origin);
                 let radius = (10.0 * cam.zoom) as f32;
                 let border = Color32::from_rgb(100, 116, 139);
-                painter.rect_filled(sr, radius, Color32::WHITE);
+                let chip_bg = if dark {
+                    Color32::from_rgb(42, 42, 48)
+                } else {
+                    Color32::WHITE
+                };
+                let chip_ink = if dark {
+                    Color32::from_rgb(203, 213, 225)
+                } else {
+                    Color32::from_rgb(51, 65, 85)
+                };
+                painter.rect_filled(sr, radius, chip_bg);
                 painter.rect_stroke(
                     sr,
                     radius,
@@ -912,10 +952,11 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
                     pos2(sr.left() + 12.0, sr.center().y),
                     egui::Align2::LEFT_CENTER,
                     label,
-                    FontId::proportional(14.0 * cam.zoom as f32),
-                    Color32::from_rgb(51, 65, 85),
+                    hand(14.0 * cam.zoom as f32),
+                    chip_ink,
                 );
             } else {
+                if matches!(item, Item::Group { table: true, .. }) { return; }
                 // expanded: a thin slate outline hugging the members plus
                 // a small label — quieter than a frame on purpose
                 let sr = cam.to_screen_rect(item.rect(), origin);
@@ -931,8 +972,12 @@ fn draw_item(painter: &egui::Painter, ed: &Editor, origin: Pos2, item: &Item) {
                         pos2(sr.left() + 8.0, sr.top() + 6.0),
                         egui::Align2::LEFT_TOP,
                         name,
-                        FontId::proportional(13.0 * cam.zoom as f32),
-                        Color32::from_rgb(100, 116, 139),
+                        hand(13.0 * cam.zoom as f32),
+                        if dark {
+                            Color32::from_rgb(148, 163, 184)
+                        } else {
+                            Color32::from_rgb(100, 116, 139)
+                        },
                     );
                 }
             }
@@ -990,6 +1035,7 @@ fn draw_selection(painter: &egui::Painter, ed: &Editor, origin: Pos2) {
                 kind: ShapeKind::UserTask | ShapeKind::ServiceTask,
                 ..
             } => 8.0 * cam.zoom as f32,
+            Item::Frame { .. } => (r.width().min(r.height()) * 0.08).min(10.0),
             Item::Media { .. } => 10.0,
             Item::Link { .. } => r.height() / 2.0,
             Item::Comment { .. } => r.height() / 2.0,
@@ -1013,8 +1059,7 @@ fn draw_selection(painter: &egui::Painter, ed: &Editor, origin: Pos2) {
             None => r,
         });
     }
-    // resize handles for single rect-like selection — Miro's are solid
-    // blue squares
+    // Keep the visible grip slightly inside the pointer hit target.
     if ed.selection.len() == 1 {
         if let Some(item) = ed.doc.board.item(&ed.selection[0]) {
             // groups and comments size themselves — no handles
@@ -1027,14 +1072,7 @@ fn draw_selection(painter: &egui::Painter, ed: &Editor, origin: Pos2) {
             ) {
                 if let Some(u) = union {
                     for h in handle_points(u) {
-                        painter.rect_filled(
-                            Rect::from_center_size(
-                                h,
-                                egui::vec2(HANDLE_HALF * 2.0, HANDLE_HALF * 2.0),
-                            ),
-                            2.0,
-                            SEL_COLOR,
-                        );
+                        painter.circle(h, HANDLE_HALF - 1.0, Color32::WHITE, Stroke::new(1.75_f32, SEL_COLOR));
                     }
                 }
             }
@@ -1102,28 +1140,38 @@ fn draw_pending(painter: &egui::Painter, ed: &Editor, origin: Pos2, zoom: f32) {
         _ => None,
     };
     if let Some(r) = r {
-        if matches!(d, Drag::PendingFrame { .. }) {
-            // preview in the frame's own color, like Miro's draw feedback
-            let col = hex_color(DEFAULT_FRAME_COLOR, SEL_COLOR);
-            painter.rect_filled(
-                r,
-                0.0,
-                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 18),
-            );
-            painter.rect_stroke(
-                r,
-                0.0,
-                Stroke::new(2.0_f32, col),
-                egui::StrokeKind::Inside,
-            );
-        } else {
-            painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(77, 163, 255, 15));
-            painter.rect_stroke(
-                r,
-                0.0,
-                Stroke::new(1.5_f32, SEL_COLOR),
-                egui::StrokeKind::Outside,
-            );
+        match d {
+            Drag::PendingFrame { .. } => {
+                let col = hex_color(&ed.frame_color, SEL_COLOR);
+                crate::frames::surface(painter, r, col, false);
+                crate::frames::dimensions(painter, r, r.width() as f64 / cam.zoom, r.height() as f64 / cam.zoom);
+            }
+            Drag::PendingShape { kind, .. } => {
+                let fill = ed.shape_fill.as_deref().map(|f| hex_color(f, Color32::WHITE));
+                draw_geometry(painter, r, kind, fill, hex_color(&ed.shape_stroke, INK),
+                    ed.shape_width as f32 * zoom, 8.0 * zoom);
+            }
+            Drag::PendingSticky { .. } => {
+                // preview in the sticky's picked color
+                let fill = ed
+                    .sticky_custom
+                    .as_deref()
+                    .unwrap_or_else(|| ed.sticky_color.hex());
+                painter.rect_filled(
+                    r,
+                    (12.0 * cam.zoom) as f32,
+                    hex_color(fill, sticky_bg(&ed.sticky_color)),
+                );
+            }
+            _ => {
+                painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(77, 163, 255, 15));
+                painter.rect_stroke(
+                    r,
+                    0.0,
+                    Stroke::new(1.5_f32, SEL_COLOR),
+                    egui::StrokeKind::Outside,
+                );
+            }
         }
     }
     let _ = zoom;
@@ -1145,13 +1193,12 @@ fn draw_drag_preview(painter: &egui::Painter, ed: &Editor, canvas: Rect) {
     }
 
     let count = ed.dragged_files.len();
-    let preview_size = 120.0;
     let padding = 16.0;
 
     // Show a preview card at the cursor position
     let preview_rect = Rect::from_min_size(
         pos2(pos.x + padding, pos.y + padding),
-        vec2(200.0, 80.0),
+        egui::vec2(200.0, 80.0),
     );
 
     // Background
@@ -1194,4 +1241,60 @@ fn draw_drag_preview(painter: &egui::Painter, ed: &Editor, canvas: Rect) {
         FontId::proportional(11.0),
         Color32::from_white_alpha(180),
     );
+}
+
+fn draw_geometry(painter: &egui::Painter, sr: Rect, kind: &ShapeKind, fill_c: Option<Color32>,
+    stroke_c: Color32, w: f32, radius: f32) {
+    // BPMN kinds draw through their base geometry; decorations
+    // (gateway marks, task glyphs, end-event ring) go on after
+    match kind.base_kind() {
+        ShapeKind::Rect => {
+            if let Some(f) = fill_c {
+                painter.rect_filled(sr, radius, f);
+            }
+            painter.rect_stroke(
+                sr,
+                radius,
+                Stroke::new(w, stroke_c),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ShapeKind::Ellipse => {
+            let c = sr.center();
+            let rad = sr.size() / 2.0;
+            if let Some(f) = fill_c {
+                painter.add(egui::Shape::ellipse_filled(c, rad, f));
+            }
+            painter.add(egui::Shape::ellipse_stroke(
+                c,
+                rad,
+                Stroke::new(w, stroke_c),
+            ));
+        }
+        ShapeKind::Diamond | ShapeKind::Triangle => {
+            let c = sr.center();
+            let pts: Vec<Pos2> = match kind.base_kind() {
+                ShapeKind::Diamond => vec![
+                    pos2(c.x, sr.top()),
+                    pos2(sr.right(), c.y),
+                    pos2(c.x, sr.bottom()),
+                    pos2(sr.left(), c.y),
+                ],
+                _ => vec![
+                    pos2(c.x, sr.top()),
+                    pos2(sr.right(), sr.bottom()),
+                    pos2(sr.left(), sr.bottom()),
+                ],
+            };
+            if let Some(f) = fill_c {
+                painter.add(egui::Shape::convex_polygon(pts.clone(), f, Stroke::NONE));
+            }
+            painter.add(egui::Shape::line(pts.clone(), Stroke::new(w, stroke_c)));
+            painter.add(egui::Shape::line(
+                vec![pts[pts.len() - 1], pts[0]],
+                Stroke::new(w, stroke_c),
+            ));
+        }
+        _ => {}
+    }
 }

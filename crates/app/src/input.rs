@@ -35,6 +35,13 @@ pub fn hit_any<'a>(
                 continue;
             }
         }
+        if let Item::Frame { name, rect, .. } = item {
+            let frame = cam.to_screen_rect(*rect, Pos2::ZERO);
+            let title = crate::frames::title_rect(frame, name);
+            if title.width() >= 54.0 && title.contains(cam.to_screen(p, Pos2::ZERO)) {
+                return Some(item);
+            }
+        }
         match item {
             Item::Connector { stroke_width, .. } => {
                 let (a, b) = board.connector_endpoints(item);
@@ -207,11 +214,14 @@ pub fn canvas_input(ui: &egui::Ui, ctx: &egui::Context, ed: &mut Editor, rect: e
     let cam = ed.cam;
     let i = ctx.input(|i| i.clone());
 
+    let popup = egui::Popup::is_any_open(ctx);
     // cursor feedback per tool while hovering the canvas (Miro-style)
     if ed.edit.is_none() {
         if let Some(p) = i.pointer.hover_pos() {
-            if rect.contains(p) && !ed.blocked_at(p) {
+            if rect.contains(p) && !ed.blocked_at(p) && !ctx.is_pointer_over_area() {
                 ctx.set_cursor_icon(match ed.tool {
+                    _ if matches!(ed.drag, Some(Drag::Pan { .. })) => egui::CursorIcon::Grabbing,
+                    _ if i.key_down(Key::Space) => egui::CursorIcon::Grab,
                     Tool::Hand => egui::CursorIcon::Grab,
                     Tool::Select => egui::CursorIcon::Default,
                     Tool::Text => egui::CursorIcon::Text,
@@ -231,40 +241,19 @@ pub fn canvas_input(ui: &egui::Ui, ctx: &egui::Context, ed: &mut Editor, rect: e
         .map(|p| ed.blocked_at(p))
         .unwrap_or(false);
     if !hover_blocked && !ctx.is_pointer_over_area() && (scroll != egui::Vec2::ZERO || pinching) {
-        if i.modifiers.ctrl || i.modifiers.command {
-            // pinch.y > 1 zooms in; subtract the delta from 1 so plain
-            // scrolling is unaffected
-            let dy = scroll.y
-                - if pinching {
-                    (pinch.y - 1.0) * 100.0
-                } else {
-                    0.0
-                };
-            if dy != 0.0 {
-                let factor = (-dy as f64 * 0.004).exp();
-                if let Some(p) = i.pointer.hover_pos() {
-                    ed.cam.zoom_at(p, origin, factor);
-                }
+        if pinching || i.modifiers.ctrl || i.modifiers.command {
+            if let Some(p) = i.pointer.hover_pos() {
+                let factor = if pinching { i.zoom_delta() as f64 } else { (scroll.y as f64 * 0.004).exp() };
+                ed.cam.zoom_at(p, origin, factor);
             }
         } else {
-            let px = if pinching {
-                (pinch.x - 1.0) * 40.0
-            } else {
-                0.0
-            };
-            let py = if pinching {
-                (pinch.y - 1.0) * 40.0
-            } else {
-                0.0
-            };
-            ed.cam
-                .pan_by(-(scroll.x + px) as f64, -(scroll.y + py) as f64);
+            ed.cam.pan_by(scroll.x as f64, scroll.y as f64);
         }
         ctx.request_repaint();
     }
 
     // ---- keyboard ----
-    if !ctx.wants_keyboard_input() && ed.edit.is_none() {
+    if !popup && !ctx.wants_keyboard_input() && ed.edit.is_none() {
         keyboard(ctx, ed);
     }
     // space-pan is polled each frame instead of tracked via key events —
@@ -279,8 +268,14 @@ pub fn canvas_input(ui: &egui::Ui, ctx: &egui::Context, ed: &mut Editor, rect: e
     } else {
         None
     };
-    let release = pointer.primary_released();
-    let any_down = pointer.primary_down();
+    let middle = egui::PointerButton::Middle;
+    if pointer.button_pressed(middle) && ed.drag.is_none() && !hover_blocked && !ctx.is_pointer_over_area() {
+        if let Some(last) = pointer.interact_pos().filter(|p| rect.contains(*p)) {
+            ed.drag = Some(Drag::Pan { last });
+        }
+    }
+    let release = pointer.primary_released()
+        || (pointer.button_released(middle) && matches!(ed.drag, Some(Drag::Pan { .. })));
 
     // current pointer world pos (for ongoing drags)
     let cur_screen = pointer.interact_pos().or(pointer.hover_pos());
@@ -288,7 +283,7 @@ pub fn canvas_input(ui: &egui::Ui, ctx: &egui::Context, ed: &mut Editor, rect: e
     // pointer down on canvas? (ignored while a text edit is open, and
     // while the press lands on an egui popup/menu/floating area so
     // clicking e.g. the context menu doesn't also draw on the canvas)
-    if ed.edit.is_none() && !ctx.is_pointer_over_area() {
+    if ed.edit.is_none() && ed.drag.is_none() && !ctx.is_pointer_over_area() {
         if let Some(sp) = press_pos {
             if rect.contains(sp) && !ed.blocked_at(sp) {
                 pointer_down(ed, sp, i.modifiers, &i);
@@ -299,7 +294,7 @@ pub fn canvas_input(ui: &egui::Ui, ctx: &egui::Context, ed: &mut Editor, rect: e
     // drag in progress
     if ed.drag.is_some() {
         if let Some(sp) = cur_screen {
-            pointer_move(ed, sp, &cam, i.time);
+            pointer_move(ed, sp, &cam, i.modifiers.shift);
         }
         ctx.request_repaint();
     }
@@ -317,6 +312,17 @@ pub fn canvas_input(ui: &egui::Ui, ctx: &egui::Context, ed: &mut Editor, rect: e
     // double click -> edit / create sticky (select tool only; other tools
     // already handle clicks themselves and would double-create items)
     let resp = ui.interact(rect, ui.id().with("canvas"), egui::Sense::click());
+    if resp.clicked() && ed.tool == Tool::Select && !i.modifiers.any() {
+        if let Some(sp) = resp.interact_pointer_pos().filter(|p| !ed.blocked_at(*p)) {
+            let world = ed.cam.to_world(sp, origin);
+            if let Some((table, cell)) = table_cell_at(ed, world) {
+                if ed.edit.as_ref().is_none_or(|t| t.id != cell) {
+                    ed.commit_edit();
+                    ed.edit_cell(table, cell);
+                }
+            }
+        }
+    }
     if ed.edit.is_none() && ed.tool == Tool::Select && resp.double_clicked() {
         if let Some(sp) = resp.interact_pointer_pos() {
             if !ed.blocked_at(sp) {
@@ -348,11 +354,26 @@ pub fn canvas_input(ui: &egui::Ui, ctx: &egui::Context, ed: &mut Editor, rect: e
         }
     }
     resp.context_menu(|ui| context_menu(ui, ed));
-    let _ = any_down;
+
 }
 
 /// Right-click menu: item actions when clicking an item, canvas actions on empty space.
 fn context_menu(ui: &mut egui::Ui, ed: &mut Editor) {
+    ui.set_min_width(192.0);
+    ui.spacing_mut().interact_size.y = 30.0;
+    ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+    ui.spacing_mut().item_spacing.y = 3.0;
+    if ed.menu_item.is_some() {
+        crate::section_label(ui, false, "Selection");
+        if ui.button("Copy").clicked() {
+            crate::clipboard::copy(ui.ctx(), ed, false);
+            ui.close();
+        }
+        if ui.button("Cut").clicked() {
+            crate::clipboard::copy(ui.ctx(), ed, true);
+            ui.close();
+        }
+    }
     if ed.menu_item.is_some() {
         let link_url = ed
             .menu_item
@@ -430,7 +451,7 @@ fn context_menu(ui: &mut egui::Ui, ed: &mut Editor) {
             ed.duplicate_selection();
             ui.close();
         }
-        if ui.button("Delete").clicked() {
+        if ui.button(egui::RichText::new("Delete").color(egui::Color32::from_rgb(198, 47, 73))).clicked() {
             ed.delete_selection();
             ui.close();
         }
@@ -452,7 +473,7 @@ fn context_menu(ui: &mut egui::Ui, ed: &mut Editor) {
             ui.close();
         }
     } else {
-        ui.label(egui::RichText::new("Canvas").weak());
+        crate::section_label(ui, false, "Canvas");
         ui.separator();
         if ui.button("Paste").clicked() {
             crate::clipboard::paste(ed);
@@ -462,6 +483,21 @@ fn context_menu(ui: &mut egui::Ui, ed: &mut Editor) {
             ed.selection = ed.doc.board.items.iter().map(|i| i.id().clone()).collect();
             ui.close();
         }
+        if ui.button("Zoom to fit").clicked() {
+            ed.zoom_to_fit();
+            ui.close();
+        }
+        if ui.button("Zoom to 100%").clicked() {
+            let z = ed.cam.zoom;
+            if z > 0.0 {
+                if let Some(rect) = ed.canvas_rect {
+                    let c = rect.center();
+                    let origin = rect.min;
+                    ed.cam.zoom_at(c, origin, 1.0 / z);
+                }
+            }
+            ui.close();
+        }
     }
 }
 
@@ -469,7 +505,7 @@ fn world_of(ed: &Editor, s: Pos2, origin: Pos2) -> Point {
     ed.cam.to_world(s, origin)
 }
 
-fn pointer_down(ed: &mut Editor, sp: Pos2, mods: Modifiers, i: &egui::InputState) {
+fn pointer_down(ed: &mut Editor, sp: Pos2, mods: Modifiers, _i: &egui::InputState) {
     // clicking anywhere on the canvas sends the chat bubble as a text item
     if ed.chat.is_some() {
         commit_chat(ed);
@@ -595,13 +631,12 @@ fn pointer_down(ed: &mut Editor, sp: Pos2, mods: Modifiers, i: &egui::InputState
                 current: world,
             });
         }
-        Tool::Rect | Tool::Ellipse | Tool::Diamond | Tool::Triangle | Tool::Bpmn => {
+        Tool::Rect | Tool::Ellipse | Tool::Diamond | Tool::Triangle => {
             let kind = match ed.tool {
                 Tool::Rect => ShapeKind::Rect,
                 Tool::Ellipse => ShapeKind::Ellipse,
                 Tool::Diamond => ShapeKind::Diamond,
-                Tool::Triangle => ShapeKind::Triangle,
-                _ => ed.bpmn_kind,
+                _ => ShapeKind::Triangle,
             };
             ed.drag = Some(Drag::PendingShape {
                 kind,
@@ -653,8 +688,18 @@ fn pointer_down(ed: &mut Editor, sp: Pos2, mods: Modifiers, i: &egui::InputState
             ed.drag = Some(Drag::Pen {
                 points: vec![world],
                 widths: vec![ed.pen_width],
-                last_time: i.time,
             });
+        }
+        Tool::Eraser => {
+            // Miro precision eraser: stays active until another tool is
+            // picked; erasing happens live during the drag
+            ed.drag = Some(Drag::Eraser {
+                pos: sp,
+                checkpointed: false,
+            });
+        }
+        Tool::Emoji => {
+            ed.drop_emoji(world);
         }
         Tool::Comment => {
             // Miro comment: drop a pin and start typing the first message
@@ -679,7 +724,7 @@ fn pointer_down(ed: &mut Editor, sp: Pos2, mods: Modifiers, i: &egui::InputState
     }
 }
 
-fn pointer_move(ed: &mut Editor, sp: Pos2, cam: &Camera, time: f64) {
+fn pointer_move(ed: &mut Editor, sp: Pos2, cam: &Camera, shift: bool) {
     let origin = ed.canvas_origin();
     let world = cam.to_world(sp, origin);
     ed.snap_lines.clear();
@@ -759,15 +804,20 @@ fn pointer_move(ed: &mut Editor, sp: Pos2, cam: &Camera, time: f64) {
         Some(Drag::PendingFrame { start, .. }) => {
             ed.drag = Some(Drag::PendingFrame {
                 start,
-                current: world,
+                current: crate::frames::constrain(start, world, ed.frame_ratio),
             });
         }
         Some(Drag::PendingText { .. }) => {}
         Some(Drag::Connector { from, .. }) => {
-            ed.drag = Some(Drag::Connector {
-                from,
-                current: world,
-            });
+            let mut cur = world;
+            if shift {
+                // Miro: Shift constrains a new connector to horizontal,
+                // vertical, or 45° diagonals from its start anchor
+                if let Some(a) = ed.doc.board.endpoint_point(&from) {
+                    cur = snap_to_45(a, cur);
+                }
+            }
+            ed.drag = Some(Drag::Connector { from, current: cur });
         }
         Some(Drag::ConnectorEnd { id, end, .. }) => {
             ed.drag = Some(Drag::ConnectorEnd {
@@ -776,37 +826,210 @@ fn pointer_move(ed: &mut Editor, sp: Pos2, cam: &Camera, time: f64) {
                 current: world,
             });
         }
-        Some(Drag::Pen {
-            points,
-            widths,
-            last_time,
-        }) => {
+        Some(Drag::Pen { points, widths }) => {
+            let mut w = world;
+            if shift {
+                // Miro: Shift draws a straight ray from the stroke start,
+                // snapped to 15° increments
+                w = snap_ray(points[0], w, std::f64::consts::PI / 12.0);
+            }
+            if shift {
+                // Recompute the whole ray so changing angle never leaves a kink.
+                let first = points[0];
+                let points = if first.x == w.x && first.y == w.y { vec![first] } else { vec![first, w] };
+                ed.drag = Some(Drag::Pen { widths: vec![ed.pen_width; points.len()], points });
+                return;
+            }
             let min_dist = 1.5 / cam.zoom;
             if let Some(last) = points.last() {
-                let d = ((world.x - last.x).powi(2) + (world.y - last.y).powi(2)).sqrt();
+                let d = ((w.x - last.x).powi(2) + (w.y - last.y).powi(2)).sqrt();
                 if d >= min_dist {
+                    // Miro's pen is a uniform-width stroke — no pressure
+                    // or speed taper (stylus pressure isn't supported).
+                    // Widths stay parallel to points so a future
+                    // pressure-sensitive brush needs no format change.
                     let mut pts = points.clone();
                     let mut ws = widths.clone();
-                    // brush: thickness follows speed — slow strokes stay
-                    // at full width, fast flicks taper thin. Speed is
-                    // measured in screen px/sec so the feel is
-                    // zoom-independent; an EMA keeps the edge smooth.
-                    let dt = (time - last_time).max(0.001);
-                    let speed = (d * cam.zoom) / dt;
-                    let target = ed.pen_width * (800.0 / (speed + 800.0)).clamp(0.3, 1.0);
-                    let prev = ws.last().copied().unwrap_or(ed.pen_width);
-                    ws.push(prev + (target - prev) * 0.4);
-                    pts.push(world);
+                    pts.push(w);
+                    ws.push(ed.pen_width);
                     ed.drag = Some(Drag::Pen {
                         points: pts,
                         widths: ws,
-                        last_time: time,
                     });
                 }
             }
         }
+        Some(Drag::Eraser { checkpointed, pos }) => {
+            let cp = erase_at(ed, cam.to_world(pos, origin), world, cam, checkpointed);
+            ed.drag = Some(Drag::Eraser {
+                pos: sp,
+                checkpointed: cp,
+            });
+        }
         None => {}
     }
+}
+
+/// Snap `p` onto the ray from `origin` through `p`, with the ray's angle
+/// rounded to the nearest `step` radians — Miro's Shift straight-line.
+fn snap_ray(origin: Point, p: Point, step: f64) -> Point {
+    let dx = p.x - origin.x;
+    let dy = p.y - origin.y;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1e-6 {
+        return p;
+    }
+    let a = (dy.atan2(dx) / step).round() * step;
+    Point::new(origin.x + a.cos() * len, origin.y + a.sin() * len)
+}
+
+/// Snap `p` to the nearest horizontal / vertical / 45° diagonal ray from
+/// `origin`, keeping its projected distance — Miro's Shift connector.
+fn snap_to_45(origin: Point, p: Point) -> Point {
+    let dx = p.x - origin.x;
+    let dy = p.y - origin.y;
+    if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
+        return p;
+    }
+    let step = std::f64::consts::FRAC_PI_4;
+    let a = (dy.atan2(dx) / step).round() * step;
+    let (ca, sa) = (a.cos(), a.sin());
+    // project (dx, dy) onto the snapped direction so the end keeps its reach
+    let t = dx * ca + dy * sa;
+    Point::new(origin.x + ca * t, origin.y + sa * t)
+}
+
+/// Precision eraser (Miro): removes the parts of every pen stroke within
+/// the chosen screen radius of `world`. Covered points are cut out and
+/// each stroke splits into contiguous runs (the longest keeps the
+/// original id so connector endpoints survive); a fully covered stroke
+/// is deleted. Checkpoints lazily on the first real change; returns the
+/// updated `checkpointed` flag.
+fn erase_at(ed: &mut Editor, previous: Point, world: Point, cam: &Camera, checkpointed: bool) -> bool {
+    let r = ed.eraser_radius / cam.zoom.max(0.01);
+    let hidden = ed.doc.board.collapsed_hidden();
+    let mut edits: Vec<(usize, Vec<Item>)> = Vec::new();
+    for (idx, item) in ed.doc.board.items.iter().enumerate() {
+        if hidden.contains(item.id()) {
+            continue;
+        }
+        let Item::PenStroke {
+            id,
+            points,
+            widths,
+            color,
+            width,
+            opacity,
+        } = item
+        else {
+            continue;
+        };
+        if points.is_empty() {
+            continue;
+        }
+        let reach = r + width / 2.0;
+        // quick reject on the stroke's bounding box
+        let (mut x0, mut y0, mut x1, mut y1) =
+            (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in points {
+            x0 = x0.min(p.x);
+            y0 = y0.min(p.y);
+            x1 = x1.max(p.x);
+            y1 = y1.max(p.y);
+        }
+        if world.x.max(previous.x) < x0 - reach
+            || world.x.min(previous.x) > x1 + reach
+            || world.y.max(previous.y) < y0 - reach
+            || world.y.min(previous.y) > y1 + reach
+        {
+            continue;
+        }
+        // Subdivide sparse segments only when erasing. This lets an eraser
+        // split a two-point straight line without changing untouched strokes.
+        let mut samples = vec![points[0]];
+        let mut weights = vec![widths.first().copied().unwrap_or(*width)];
+        for (i, pair) in points.windows(2).enumerate() {
+            let [a, b] = [pair[0], pair[1]];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let steps = ((dx.hypot(dy) / reach).ceil() as usize).clamp(1, 4096);
+            let wa = widths.get(i).copied().unwrap_or(*width);
+            let wb = widths.get(i + 1).copied().unwrap_or(*width);
+            for n in 1..=steps {
+                let t = n as f64 / steps as f64;
+                samples.push(Point::new(a.x + t * dx, a.y + t * dy));
+                weights.push(wa + t * (wb - wa));
+            }
+        }
+        let points = &samples;
+        let widths = &weights;
+        // partition point indices into kept runs (erase covered points)
+        let mut runs: Vec<Vec<usize>> = Vec::new();
+        let mut cur: Vec<usize> = Vec::new();
+        let mut hit = false;
+        for (i, p) in points.iter().enumerate() {
+            let d = dist_to_segment(*p, previous, world);
+            if d <= reach {
+                hit = true;
+                if !cur.is_empty() {
+                    runs.push(std::mem::take(&mut cur));
+                }
+            } else {
+                cur.push(i);
+            }
+        }
+        if !cur.is_empty() {
+            runs.push(cur);
+        }
+        if !hit {
+            continue;
+        }
+        if runs.is_empty() {
+            edits.push((idx, Vec::new())); // whole stroke erased
+            continue;
+        }
+        // the longest surviving run keeps the original id
+        let keep = runs
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, r)| r.len())
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let mut repl = Vec::with_capacity(runs.len());
+        for (ri, run) in runs.iter().enumerate() {
+            let pts: Vec<Point> = run.iter().map(|&i| points[i]).collect();
+            let wds: Vec<f64> = if widths.len() == points.len() {
+                run.iter().map(|&i| widths[i]).collect()
+            } else {
+                Vec::new()
+            };
+            repl.push(Item::PenStroke {
+                id: if ri == keep {
+                    id.clone()
+                } else {
+                    new_id()
+                },
+                points: pts,
+                widths: wds,
+                color: color.clone(),
+                width: *width,
+                opacity: *opacity,
+            });
+        }
+        edits.push((idx, repl));
+    }
+    if edits.is_empty() {
+        return checkpointed;
+    }
+    if !checkpointed {
+        ed.checkpoint();
+    }
+    // splice replacements back-to-front so earlier indices stay valid
+    for (idx, repl) in edits.into_iter().rev() {
+        ed.doc.board.items.splice(idx..idx + 1, repl);
+    }
+    ed.dirty = true;
+    true
 }
 
 /// Alignment-guide snapping for a move drag (Miro): the union of the
@@ -961,11 +1184,9 @@ fn apply_resize(ed: &mut Editor, id: &Id, handle: usize, orig: Rect, cur: Point)
     if let Some(ratio) = frame_ratio.filter(|r| *r > 0.0) {
         let sx = r.w / orig.w.max(1.0);
         let sy = r.h / orig.h.max(1.0);
-        let (w, h) = if (sx - 1.0).abs() >= (sy - 1.0).abs() {
-            (r.w, (r.w / ratio).max(MIN_SIZE_APP))
-        } else {
-            ((r.h * ratio).max(MIN_SIZE_APP), r.h)
-        };
+        let h = if (sx - 1.0).abs() >= (sy - 1.0).abs() { r.w / ratio } else { r.h };
+        let h = h.max(MIN_SIZE_APP).max(MIN_SIZE_APP / ratio);
+        let w = h * ratio;
         let (cx, cy) = (orig.center().x, orig.center().y);
         let (x, y) = match handle {
             0 => (orig.right() - w, orig.bottom() - h),
@@ -1015,13 +1236,21 @@ pub(crate) fn refit_text_height(ui: &egui::Ui, ed: &mut Editor, id: &Id) {
         text,
         font_size,
         color,
+        font_family,
         ..
     } = item
     else {
         return;
     };
     let zoom = ed.cam.zoom.max(0.01);
-    let font = egui::FontId::proportional((font_size * zoom) as f32);
+    let font = if font_family == "handwriting" {
+        egui::FontId::new(
+            (font_size * zoom) as f32,
+            egui::FontFamily::Name("handwriting".into()),
+        )
+    } else {
+        egui::FontId::proportional((font_size * zoom) as f32)
+    };
     // must match the wrap width used when painting (rect minus 8px padding)
     let wrap_w = (rect.w * zoom - 8.0).max(1.0) as f32;
     let galley = ui
@@ -1036,6 +1265,15 @@ pub(crate) fn refit_text_height(ui: &egui::Ui, ed: &mut Editor, id: &Id) {
 
 fn hex_to_color(hex: &str) -> egui::Color32 {
     egui::Color32::from_hex(hex).unwrap_or(egui::Color32::WHITE)
+}
+
+// A click places a centered default. Ignore accidental, nearly flat drags.
+fn placement_rect(r: Rect, zoom: f64, width: f64, height: f64, minimum: f64) -> Option<Rect> {
+    if r.w.max(r.h) * zoom <= 4.0 {
+        Some(Rect::new(r.x - width * 0.5, r.y - height * 0.5, width, height))
+    } else {
+        (r.w >= minimum && r.h >= minimum).then_some(r)
+    }
 }
 
 fn pointer_up(ed: &mut Editor) {
@@ -1094,16 +1332,16 @@ fn pointer_up(ed: &mut Editor) {
                 (current.x - start.x).abs(),
                 (current.y - start.y).abs(),
             );
-            if r.w >= MIN_SIZE_APP && r.h >= MIN_SIZE_APP {
+            if let Some(r) = placement_rect(r, cam.zoom, 160.0, 104.0, MIN_SIZE_APP) {
                 ed.checkpoint();
                 let id = new_id();
                 ed.doc.board.add(Item::Shape {
                     id: id.clone(),
                     rect: r,
                     kind,
-                    fill: Some("#ffffff".into()),
-                    stroke: "#1c1917".into(),
-                    stroke_width: 0.5,
+                    fill: ed.shape_fill.clone(),
+                    stroke: ed.shape_stroke.clone(),
+                    stroke_width: ed.shape_width,
                     text: String::new(),
                 });
                 ed.selection = vec![id];
@@ -1128,8 +1366,8 @@ fn pointer_up(ed: &mut Editor) {
             ed.doc.board.add(Item::Sticky {
                 id: id.clone(),
                 rect,
-                color: StickyColor::Yellow,
-                custom_color: None,
+                color: ed.sticky_color,
+                custom_color: ed.sticky_custom.clone(),
                 line_spacing: 1.0,
                 text: String::new(),
             });
@@ -1145,7 +1383,8 @@ fn pointer_up(ed: &mut Editor) {
                 (current.x - start.x).abs(),
                 (current.y - start.y).abs(),
             );
-            if r.w >= MIN_SIZE_APP * 2.0 && r.h >= MIN_SIZE_APP * 2.0 {
+            let (width, height) = crate::frames::default_size(ed.frame_ratio);
+            if let Some(r) = placement_rect(r, cam.zoom, width, height, MIN_SIZE_APP * 2.0) {
                 ed.checkpoint();
                 let n = ed
                     .doc
@@ -1160,8 +1399,8 @@ fn pointer_up(ed: &mut Editor) {
                     id: id.clone(),
                     rect: r,
                     name: format!("Frame {}", n),
-                    color: DEFAULT_FRAME_COLOR.into(),
-                    ratio: None,
+                    color: ed.frame_color.clone(),
+                    ratio: ed.frame_ratio,
                 });
                 ed.selection = vec![id.clone()];
                 ed.open_edit(id, EditKind::FrameName);
@@ -1176,9 +1415,9 @@ fn pointer_up(ed: &mut Editor) {
                 id: id.clone(),
                 rect: Rect::new(pos.x, pos.y, 260.0, 40.0),
                 text: String::new(),
-                font_size: 28.0,
-                color: "#1c1917".into(),
-                font_family: "handwriting".into(),
+                font_size: ed.text_size,
+                color: ed.text_color.clone(),
+                font_family: ed.text_font.clone(),
             });
             ed.selection = vec![id.clone()];
             ed.open_edit(id, EditKind::Text);
@@ -1196,10 +1435,10 @@ fn pointer_up(ed: &mut Editor) {
                     id: id.clone(),
                     from,
                     to,
-                    stroke: "#1c1917".into(),
-                    stroke_width: 0.5,
-                    arrow_start: false,
-                    arrow_end: true,
+                    stroke: ed.conn_color.clone(),
+                    stroke_width: ed.conn_width,
+                    arrow_start: ed.conn_arrow_start,
+                    arrow_end: ed.conn_arrow_end,
                 });
                 ed.selection = vec![id];
                 ed.dirty = true;
@@ -1240,14 +1479,28 @@ fn pointer_up(ed: &mut Editor) {
                 widths,
                 color: ed.pen_color.clone(),
                 width: ed.pen_width,
+                opacity: ed.pen_opacity,
             });
             ed.dirty = true;
         }
-        Drag::Move { .. } | Drag::Resize { .. } | Drag::Pan { .. } => {}
+        Drag::Move { .. }
+        | Drag::Resize { .. }
+        | Drag::Pan { .. }
+        | Drag::Eraser { .. } => {}
     }
     ed.sync_group_rects();
     ed.snap_lines.clear();
     let _ = origin;
+}
+
+fn table_cell_at(ed: &Editor, world: Point) -> Option<(Id, Id)> {
+    let board = &ed.doc.board;
+    let Item::Group { id, table: true, collapsed: false, members, .. } =
+        hit_any(board, world, &ed.cam, None)? else { return None };
+    let cell = members.iter().find(|m| {
+        matches!(board.item(m), Some(Item::Shape { rect, .. }) if rect.contains(world))
+    })?;
+    Some((id.clone(), cell.clone()))
 }
 
 fn double_click(ed: &mut Editor, sp: Pos2, origin: Pos2) {
@@ -1303,8 +1556,8 @@ fn double_click(ed: &mut Editor, sp: Pos2, origin: Pos2) {
             ed.doc.board.add(Item::Sticky {
                 id: id.clone(),
                 rect: Rect::new(world.x - 120.0, world.y - 90.0, 240.0, 180.0),
-                color: StickyColor::Yellow,
-                custom_color: None,
+                color: ed.sticky_color,
+                custom_color: ed.sticky_custom.clone(),
                 line_spacing: 1.0,
                 text: String::new(),
             });
@@ -1420,11 +1673,7 @@ fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
             return;
         }
         if i.key_pressed(Key::Num0) {
-            // zoom around the canvas center like +/- does, not a raw jump
-            let z = ed.cam.zoom;
-            if z > 0.0 {
-                zoom_center(ctx, ed, 1.0 / z);
-            }
+            ed.zoom_to_fit();
             return;
         }
         return; // swallow other ctrl combos
@@ -1435,6 +1684,8 @@ fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
         return;
     }
     if i.key_pressed(Key::Escape) {
+        if ed.find_open { return; }
+        ed.tool = Tool::Select;
         ed.drag = None;
         ed.edit = None;
         ed.selection.clear();
@@ -1508,7 +1759,8 @@ fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
         }
     }
 
-    // tool shortcuts
+    // tool shortcuts — Miro's mapping (P pen, E eraser, T text, N sticky,
+    // L connector, C comment; diamond keeps D, triangle has none)
     for t in Tool::ALL {
         if tool_key_pressed(t, &i) {
             ed.tool = t;
@@ -1521,17 +1773,18 @@ fn tool_key_pressed(t: Tool, i: &egui::InputState) -> bool {
     match t {
         Tool::Select => i.key_pressed(Key::V),
         Tool::Hand => i.key_pressed(Key::H),
-        Tool::Sticky => i.key_pressed(Key::S),
+        Tool::Sticky => i.key_pressed(Key::N),
         Tool::Rect => i.key_pressed(Key::R),
         Tool::Ellipse => i.key_pressed(Key::O),
         Tool::Diamond => i.key_pressed(Key::D),
-        Tool::Triangle => i.key_pressed(Key::T),
-        Tool::Text => i.key_pressed(Key::X),
-        Tool::Connector => i.key_pressed(Key::C),
-        Tool::Pen => i.key_pressed(Key::B),
+        Tool::Triangle => false,
+        Tool::Text => i.key_pressed(Key::T),
+        Tool::Connector => i.key_pressed(Key::L),
+        Tool::Pen => i.key_pressed(Key::P),
+        Tool::Eraser => i.key_pressed(Key::E),
         Tool::Frame => i.key_pressed(Key::F),
-        Tool::Comment => i.key_pressed(Key::M),
-        Tool::Bpmn => i.key_pressed(Key::N),
+        Tool::Comment => i.key_pressed(Key::C),
+        Tool::Emoji => i.key_pressed(Key::M),
     }
 }
 
@@ -1545,4 +1798,66 @@ fn zoom_center(ctx: &egui::Context, ed: &mut Editor, factor: f64) {
         ed.cam.zoom = (ed.cam.zoom * factor).clamp(0.05, 8.0);
     }
     let _ = ctx;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn click_creates_shapes_and_frames_with_one_undo() {
+        for tool in [Tool::Rect, Tool::Ellipse, Tool::Diamond, Tool::Triangle, Tool::Frame] {
+            let mut ed = Editor::new();
+            ed.tool = tool;
+            pointer_down(&mut ed, egui::pos2(400.0, 280.0), Modifiers::default(), &Default::default());
+            pointer_up(&mut ed);
+            assert_eq!(ed.doc.board.items.len(), 1);
+            assert_eq!(ed.selection.len(), 1);
+            assert_eq!(ed.tool, Tool::Select);
+            ed.cancel_edit();
+            ed.undo();
+            assert!(ed.doc.board.items.is_empty());
+        }
+    }
+
+    #[test]
+    fn fast_eraser_splits_straight_ink_and_undo_restores_it() {
+        let mut ed = Editor::new();
+        let cam = ed.cam;
+        ed.drag = Some(Drag::Pen { points: vec![Point::new(0.0, 0.0)], widths: vec![2.0] });
+        pointer_move(&mut ed, egui::pos2(80.0, 80.0), &cam, true);
+        pointer_move(&mut ed, egui::pos2(200.0, 0.0), &cam, true);
+        pointer_up(&mut ed);
+        assert!(erase_at(&mut ed, Point::new(100.0, -50.0), Point::new(100.0, 50.0), &cam, false));
+        assert_eq!(ed.doc.board.items.len(), 2);
+        ed.undo();
+        let [Item::PenStroke { points, .. }] = ed.doc.board.items.as_slice() else { panic!() };
+        assert_eq!(points.len(), 2);
+        assert!(points.iter().all(|p| p.y.abs() < 0.01));
+    }
+
+    #[test]
+    fn frame_preset_and_title_survive_zoom() {
+        let mut ed = Editor::new();
+        ed.frame_ratio = Some(9.0 / 16.0);
+        ed.cam.zoom = 1.75;
+        let start = Point::new(100.0, 120.0);
+        ed.drag = Some(Drag::PendingFrame { start, current: start });
+        pointer_up(&mut ed);
+        let [Item::Frame { id, rect, ratio, name, .. }] = ed.doc.board.items.as_slice() else { panic!() };
+        assert_eq!(*ratio, ed.frame_ratio);
+        assert_eq!(rect.w / rect.h, 9.0 / 16.0);
+        let title = crate::frames::title_rect(ed.cam.to_screen_rect(*rect, Pos2::ZERO), name);
+        let point = ed.cam.to_world(title.center(), Pos2::ZERO);
+        assert!(!rect.contains(point));
+        assert_eq!(hit_any(&ed.doc.board, point, &ed.cam, None).map(Item::id), Some(id));
+    }
+
+    #[test]
+    fn drag_preserves_bounds_and_ignores_flat_accidents() {
+        let r = Rect::new(4.0, 8.0, 140.0, 60.0);
+        let placed = placement_rect(r, 1.0, 200.0, 120.0, 10.0).unwrap();
+        assert_eq!((placed.x, placed.y, placed.w, placed.h), (4.0, 8.0, 140.0, 60.0));
+        assert!(placement_rect(Rect::new(0.0, 0.0, 0.0, 120.0), 1.0, 200.0, 120.0, 10.0).is_none());
+    }
 }

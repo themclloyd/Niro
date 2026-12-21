@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "Tuckbeam"
+path = "src/main.rs"
+
 [dependencies]
+ttf-parser = { version = "0.25.1", default-features = false }
 niro-core = { path = "../core" }
 eframe = "0.32"
 egui = "0.32"
@@ -17,3 +22,11 @@ egui_extras = { version = "0.32.3", features = ["image", "svg", "gif", "webp", "
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "qoi"] }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
 base64 = "0.22"
+rfd = "0.15.4"
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+printpdf = { version = "0.13.1", default-features = false, features = ["images", "png"] }
